@@ -212,7 +212,7 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 			arriving = remaining >= seconds_to_point
 			if arriving: leg_seconds = seconds_to_point
 		var destination := ship_waypoint_km if arriving else ship_position_km + direction * speed_km_s * leg_seconds
-		if not _move_ship_segment(destination, leg_seconds): return
+		if not _move_ship_segment(destination, leg_seconds, total_seconds - remaining): return
 		remaining = maxf(0, remaining - leg_seconds)
 		if not arriving: break
 		ship_route_points.pop_front()
@@ -231,7 +231,7 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 	_record_navigation_warning()
 	ship_position_changed.emit(ship_position_km)
 
-func _move_ship_segment(destination: Vector2, seconds: float) -> bool:
+func _move_ship_segment(destination: Vector2, seconds: float, start_seconds: float = 0.0) -> bool:
 	var impact := Hazards.trace(ship_position_km, destination, ship_draft_m, map.depth_at, Rect2(Vector2.ZERO, map.MAP_SIZE_KM), ship_grounded)
 	if not impact.is_empty():
 		var speed := ship_speed_knots
@@ -239,6 +239,19 @@ func _move_ship_segment(destination: Vector2, seconds: float) -> bool:
 		impact.origin_position_km = ship_position_km
 		impact.requested_position_km = destination
 		impact.step_seconds = seconds
+		# Refine the first unsafe sample so a longer clock step cannot backdate flooding.
+		var length := ship_position_km.distance_to(destination)
+		var safe_distance := ship_position_km.distance_to(impact.position)
+		var unsafe_distance := minf(length, safe_distance + length / maxi(1, ceili(length / Hazards.SAMPLE_KM)))
+		var direction := ship_position_km.direction_to(destination)
+		if impact.kind != "boundary" and not ship_grounded:
+			for iteration in range(12):
+				var middle := (safe_distance + unsafe_distance) * 0.5
+				if map.depth_at(ship_position_km + direction * middle) < ship_draft_m:
+					unsafe_distance = middle
+				else:
+					safe_distance = middle
+		impact.at_seconds = start_seconds + seconds * clampf(unsafe_distance / maxf(0.000001, length), 0, 1)
 		# Map boundary is an interface limit, not a physical coastline.
 		if impact.kind != "boundary": ship_position_km = impact.position
 		ship_speed_knots = 0.0
@@ -252,7 +265,7 @@ func _move_ship_segment(destination: Vector2, seconds: float) -> bool:
 		navigation_blocked.emit(ship_position_km)
 		EventBus.record("ship_navigation_blocked", {"position_km": ship_position_km})
 		if impact.kind != "boundary":
-			EventBus.record("ship_grounded" if impact.kind == "grounding" else "ship_collision", impact)
+			EventBus.record("ship_grounded" if impact.kind == "grounding" else "ship_collision", impact, impact.at_seconds)
 			navigation_impact.emit(impact)
 		return false
 	ship_position_km = destination

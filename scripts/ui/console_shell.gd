@@ -29,6 +29,7 @@ const RED := Color("#d86d5d")
 
 var startup_failure: String = ""
 var started: bool = false
+var _dual_contacts := false
 var session_stage: String = "menu"
 var _displayed_second: int = -1
 var _displayed_harbor_second: int = -1
@@ -187,6 +188,7 @@ func _open_harbor() -> void:
 	if preparation.accepted_task_id != GameManager.current_task_id or not preparation.generation_ready:
 		preparation.body.text = "命令或生成状态无效，请返回主菜单重新准备。"
 		return
+	_dual_contacts = preparation.dual_toggle.button_pressed
 	_clear_session_screen()
 	session_stage = "harbor_navigation"
 	_displayed_harbor_second = -1
@@ -213,7 +215,7 @@ func _enter_mission() -> void:
 	_clear_session_screen()
 	started = true
 	session_stage = "mission"
-	MissionController.restart_scenario()
+	MissionController.restart_scenario(_dual_contacts)
 	MissionController.ship_health = departure_hull
 	for impact in harbor_impacts: EventBus.record("harbor_navigation_impact", impact)
 	WorldState.ship_position_km = departure_position

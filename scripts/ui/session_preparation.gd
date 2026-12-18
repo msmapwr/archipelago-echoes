@@ -24,6 +24,7 @@ var progress: Label
 var advance_button: Button
 var replay_tutorial_button: Button
 var settings_form: VBoxContainer
+var dual_toggle := CheckBox.new()
 var generation_form: VBoxContainer
 var volume_input: HSlider
 var volume_caption: Label
@@ -270,6 +271,10 @@ func _build_generation_form(parent: Node) -> void:
 	seed_input.value_changed.connect(func(value: float) -> void: seed_input.get_line_edit().text = str(int(value)); _invalidate_generation())
 	seed_input.get_line_edit().text_changed.connect(func(_text: String) -> void: _invalidate_generation())
 	generation_form.add_child(seed_input)
+	dual_toggle.text = "双接触演练　[关]　额外识别 B2，启用护航补给与动力损伤"
+	dual_toggle.toggled.connect(func(enabled: bool) -> void:
+		dual_toggle.text = "双接触演练　[%s]　额外识别 B2，启用护航补给与动力损伤" % ("开" if enabled else "关"))
+	generation_form.add_child(dual_toggle)
 	var actions := HBoxContainer.new()
 	generation_form.add_child(actions)
 	generate_button = Button.new()
@@ -281,7 +286,7 @@ func _build_generation_form(parent: Node) -> void:
 	random_button.pressed.connect(func() -> void: var rng := RandomNumberGenerator.new(); rng.randomize(); seed_input.value = rng.randi_range(0, 2147483647); generate_world())
 	actions.add_child(random_button)
 	generation_status = _label(generation_form, "等待生成。")
-	_label(generation_form, "当前生成五个岛屿的偏移和半径，校验舰船／目标出生点与离港航道。\n港口布局、任务目标、舰机配置仍沿用首关原型；后续扩展地形与任务生成。")
+	_label(generation_form, "默认单接触首关。演练中仍须确认 A1 并安全回收。")
 
 func generate_world() -> void:
 	seed_input.apply()

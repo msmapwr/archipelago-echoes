@@ -16,6 +16,8 @@ const OWN_SHIP := Color("#83bad1")
 const ECHO_LIFETIME_SECONDS := 95.0
 const Decay = preload("res://scripts/ui/phosphor_decay.gd")
 
+var support_track: Dictionary = {}
+var support_selected := false
 var contact_id: String = ""
 var contact_visible: bool = false
 var contact_selected_state: bool = false
@@ -188,14 +190,15 @@ func set_contact(id: String, bearing: float, distance: float, display_visible: b
 	range_km = distance
 	contact_confirmed = confirmed
 	contact_visible = display_visible and distance <= display_range_km
-	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if contact_visible else Control.CURSOR_ARROW
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if contact_visible or _support_in_range() else Control.CURSOR_ARROW
 	if not contact_visible and contact_selected_state:
 		clear_selection()
 	queue_redraw()
 
 func clear_selection() -> void:
-	if not contact_selected_state:
+	if not contact_selected_state and not support_selected:
 		return
+	support_selected = false
 	contact_selected_state = false
 	contact_deselected.emit()
 	queue_redraw()
@@ -221,7 +224,18 @@ func _gui_input(event: InputEvent) -> void:
 		queue_redraw()
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		if contact_visible and event.position.distance_to(_contact_position()) <= 23.0:
+		var alpha_distance: float = event.position.distance_to(_contact_position()) if contact_visible else INF
+		var bravo_distance: float = event.position.distance_to(_support_point()) if _support_in_range() else INF
+		var overlap := alpha_distance <= 23.0 and bravo_distance <= 21.0
+		# Alternate on repeated clicks where both hit areas overlap.
+		if bravo_distance <= 21.0 and (not overlap or contact_selected_state or (not support_selected and bravo_distance <= alpha_distance)):
+			contact_selected_state = false
+			support_selected = true
+			contact_selected.emit(support_track.id)
+			queue_redraw()
+			accept_event()
+		elif alpha_distance <= 23.0:
+			support_selected = false
 			contact_selected_state = true
 			contact_selected.emit(contact_id)
 			queue_redraw()
@@ -257,6 +271,7 @@ func _draw() -> void:
 		_draw_navigation(center, radius)
 	else:
 		_draw_ship_route(center, radius)
+	_draw_support()
 	_draw_contact(center, radius)
 	_draw_prediction(center, radius)
 	_draw_ballistics(center, radius)
@@ -559,6 +574,28 @@ func _draw_unit_symbol(point: Vector2, family: String, tint: Color, heading: flo
 		draw_line(tip, tip - direction.rotated(0.6) * 5, tint)
 		draw_line(tip, tip - direction.rotated(-0.6) * 5, tint)
 
+func _support_in_range() -> bool:
+	return not support_track.is_empty() and own_position_km.distance_to(support_track.position) <= display_range_km
+
+func _support_point() -> Vector2:
+	return size * 0.5 + (support_track.position - own_position_km) * minf(size.x, size.y) * 0.435 / display_range_km
+
+func _draw_support() -> void:
+	if not _support_in_range(): return
+	var point := _support_point()
+	var color := Color("#89d9fb") if support_track.confirmed else PHOSPHOR
+	var tint := Color(color, maxf(0.18, Decay.energy(support_track.age, ECHO_LIFETIME_SECONDS)))
+	if not support_track.current:
+		draw_arc(point, 10, 0, PI, 16, Color(color, 0.5), 1.5)
+	elif support_track.category:
+		_draw_unit_symbol(point, "ship.destroyer", tint, support_track.heading if support_track.confirmed else NAN)
+	else:
+		preload("res://scripts/data/unit_glyph.gd").unknown(self, point, tint)
+	if support_selected: draw_rect(Rect2(point - Vector2.ONE * 17, Vector2.ONE * 34), AMBER, false, 2)
+	var label := "B2 +" if support_track.confirmed else "B2"
+	if not support_track.current: label += " OLD"
+	draw_string(ThemeDB.fallback_font, point + Vector2(-20, 32), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, color)
+
 func _draw_contact(_center: Vector2, _radius: float) -> void:
 	if not contact_visible:
 		return
@@ -591,8 +628,8 @@ func _draw_contact(_center: Vector2, _radius: float) -> void:
 	# Neutral contact bracket; identity is not assumed before confirmation.
 	draw_line(point + Vector2(-19, -19), point + Vector2(-11, -19), Color(tint, strength))
 	draw_line(point + Vector2(-19, -19), point + Vector2(-19, -11), Color(tint, strength))
-	if contact_confirmed or contact_selected_state:
-		draw_string(ThemeDB.fallback_font, point + Vector2(21, -8), "A1 / TRACK" if contact_confirmed else "A1 / SELECTED", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, tint)
+	if contact_confirmed or contact_selected_state or not support_track.is_empty():
+		draw_string(ThemeDB.fallback_font, point + Vector2(21, -8), "A1 / TRACK" if contact_confirmed else "A1 / SELECTED" if contact_selected_state else "A1", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, tint)
 
 func _draw_prediction(center: Vector2, radius: float) -> void:
 	if flight_navigation or not fire_control_assigned or not contact_visible or not contact_confirmed or not _fire_control_prediction.get("valid", false):

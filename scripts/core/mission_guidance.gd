@@ -117,9 +117,27 @@ static func project(state: Dictionary) -> Dictionary:
 		result.warning = "母舰严重受损；低速投入损管或调整航路脱离接触。"
 	elif state.get("tracking", false):
 		result.warning = "敌方正在追踪母舰；雷达静默不能立即消除已有追踪。"
+	if mode == "bridge" and state.get("support_selected", false):
+		var report: Dictionary = state.get("support_report", {})
+		if not report.get("current", false):
+			result.next = "B2 只保留旧观测，开启雷达并复测。"
+		elif not report.get("confirmed", false):
+			result.next = "复测并确认 B2。任务仍需确认 A1，重叠时再次点击切换。"
+		elif not report.get("supplied", false):
+			result.next = "B2 正在护航。缺员时减速至 5 kn 以内，距离 1 km 内可补给一次。"
+	if state.get("propulsion_damaged", false) and mode == "bridge":
+		result.next = "动力受损，限速 10 kn。可选择修复动力或保留损管队。"
+	if mode in ["bridge", "configuration", "switching"] and (state.get("ship_fire", false) or state.get("ship_flooding", false)):
+		result.warning = "母舰险情：%s%s；减速至 12 kn 以下，选择灭火或堵漏投入损管。" % ["火灾 " if state.get("ship_fire", false) else "", "进水" if state.get("ship_flooding", false) else ""]
 	if not str(state.get("navigation_warning", "")).is_empty() and state.get("ship_afloat", true):
-		if mode in ["bridge", "configuration", "switching"]: result.warning = state.navigation_warning
+		if mode in ["bridge", "configuration", "switching"]:
+			result.warning = state.navigation_warning
+			if state.get("ship_fire", false): result.warning += " · 起火"
+			if state.get("ship_flooding", false): result.warning += " · 进水"
 		elif result.warning.is_empty() and state.get("navigation_grounded", false): result.warning = "母舰搁浅并已停车；可在窗口内回收，或改航机场。"
+	if mode in ["cockpit", "returning"] and state.get("ship_afloat", true) and result.warning.is_empty():
+		if state.get("ship_fire", false) or state.get("ship_flooding", false):
+			result.warning = "母舰险情仍在持续，检查回收窗口或改降机场。"
 	if mode in ["bridge", "configuration"] and result.warning.is_empty():
 		if state.get("ship_route_status", "") == "interrupted": result.warning = "母舰航点中断并停车；检查浅水与岸线，重新下达安全航点。"
 		elif state.get("ship_route_active", false): result.next += " 母舰正执行航点（余 %d），终点停车。" % state.get("ship_route_remaining", 1)

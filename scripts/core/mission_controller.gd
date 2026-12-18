@@ -60,6 +60,19 @@ var next_ship_fire_seconds: float:
 var fire_control_target_id: String = ""
 var fire_control_order_id: String = ""
 var _fire_control_sequence: int = 0
+const SupportContact = preload("res://scripts/core/support_contact.gd")
+var support: SupportContact
+var dual_contacts := false
+var propulsion_damaged := false
+var _rated_speed := 0.0
+var ship_fire := false
+const BREACH_DAMAGE := 30.0
+var _damage_clock := 0.0
+var ship_flooding := false
+var repair_target := "hull"
+const FIRE_DAMAGE_PER_SECOND := 0.08
+const FLOOD_DAMAGE_PER_SECOND := 0.12
+
 var damaged_gun_mounts: Array[String] = []
 var repair_mount_id := ""
 var _incoming_hits := 0
@@ -105,7 +118,8 @@ func _ready() -> void:
 	EventBus.event_recorded.connect(_on_fire_control_event)
 	_initialize_scenario()
 
-func restart_scenario() -> bool:
+func restart_scenario(with_support: bool = false) -> bool:
+	dual_contacts = with_support
 	initialization_error = DataManager.startup_error()
 	if not initialization_error.is_empty(): return false
 	EventBus.history.clear()
@@ -156,6 +170,9 @@ func _initialize_scenario() -> bool:
 	fire_control_target_id = ""
 	fire_control_order_id = ""
 	_fire_control_sequence = 0
+	ship_fire = false
+	ship_flooding = false
+	repair_target = "hull"
 	damaged_gun_mounts.clear()
 	repair_mount_id = ""
 	_incoming_hits = 0
@@ -190,10 +207,54 @@ func _initialize_scenario() -> bool:
 	_fuel_warning_level = 0
 	if WorldState.map != null:
 		airfield_position_km = WorldState.map.islands[1]["center"]
+	support = SupportContact.new(WorldState.ship_position_km, WorldState.map) if dual_contacts else null
+	propulsion_damaged = false
+	_rated_speed = WorldState.ship_max_speed_knots
+	_damage_clock = WorldClock.elapsed_seconds
 	_last_clock_seconds = WorldClock.elapsed_seconds
 	last_message = "搜索海峡接触，确认目标后安全返航"
 	state_changed.emit()
 	return true
+
+func support_report() -> Dictionary:
+	if support == null: return {}
+	var report := support.report(WorldClock.elapsed_seconds)
+	if not report.is_empty(): report.supplied = support.supplied
+	return report
+
+func escort_status() -> String:
+	if support == null or not support.confirmed: return "未确认"
+	return "已补给" if support.supplied else "护航中"
+
+func contact_navigation_point() -> Vector2:
+	# Dual exercise navigation follows the last fix until the next observation.
+	return last_contact_position_km if dual_contacts else WorldState.contact_position_km
+
+func _support_event(message: String) -> void:
+	if not message.is_empty():
+		EventBus.record("support_contact", {"id": SupportContact.ID, "message": message, "teams": repair_teams})
+
+func _advance_support(delta: float) -> void:
+	if support == null or not support.confirmed or not GameManager.ship_afloat: return
+	_support_event(support.escort(delta, WorldState.ship_position_km, WorldState.map))
+	if support.blocked: return
+	if not support.supplied and support.position.distance_to(WorldState.ship_position_km) <= SupportContact.TRANSFER_KM and WorldState.ship_speed_knots <= 5 and repair_teams < 2:
+		repair_teams += 1
+		support.supplied = true
+		_support_event("完成海上补给，损管队增加一组")
+	if enemy_alive and not _enemy_navigation.withdrawing and support.position.distance_to(WorldState.contact_position_km) <= 6.0 and WorldState.map.can_navigate_segment(WorldState.contact_position_km, support.position):
+		_enemy_navigation.observe_threat(support.position)
+		_enemy_navigation.withdrawing = true
+		DebugLog.write("info", "enemy_evades_escort", {"reason":"visual_contact"}, true)
+
+func _damage_propulsion() -> void:
+	if not dual_contacts or propulsion_damaged or ship_health <= 0: return
+	propulsion_damaged = true
+	WorldState.ship_max_speed_knots = minf(_rated_speed, 10)
+	if WorldState.ship_speed_knots > WorldState.ship_max_speed_knots:
+		WorldState.ship_speed_knots = WorldState.ship_max_speed_knots
+		WorldState.ship_command_changed.emit(WorldState.ship_heading_degrees, WorldState.ship_speed_knots)
+	EventBus.record("propulsion_damaged", {"limit": WorldState.ship_max_speed_knots})
 
 func scan() -> bool:
 	if not _action_allowed():
@@ -202,6 +263,9 @@ func scan() -> bool:
 		return _reject("任务已结束，无法扫描")
 	if not radar_emitting:
 		return _reject("雷达静默中；开机后才能扫描")
+	if dual_contacts and not GameManager.ship_afloat: return _reject("母舰雷达离线")
+	if support != null and GameManager.ship_afloat:
+		_support_event(support.scan(WorldState.ship_position_km, WorldState.map, SCAN_RANGE_KM, WorldClock.elapsed_seconds))
 	var was_visible := contact_visible
 	var range_km := WorldState.contact_range_km()
 	contact_visible = enemy_alive and range_km <= SCAN_RANGE_KM and WorldState.map.can_navigate_segment(WorldState.ship_position_km, WorldState.contact_position_km)
@@ -212,6 +276,7 @@ func scan() -> bool:
 			EventBus.contact_lost.emit(CONTACT_ID)
 			EventBus.record("contact_lost", {"id": CONTACT_ID})
 		state_changed.emit()
+		if support != null and support.visible: return _accept("B2 有回波，A1 无有效观测")
 		return _reject("扫描无回波，保留最后观测")
 	_update_observed_maneuver()
 	contact_scan_count += 1
@@ -239,6 +304,9 @@ func set_radar_emitting(is_enabled: bool) -> bool:
 		return _reject("雷达状态未改变")
 	radar_emitting = is_enabled
 	if not is_enabled:
+		if support != null and support.visible:
+			support.visible = false
+			_support_event("静默，保留最后观测")
 		_release_fire_control_lock("雷达静默")
 		_motion.reset()
 	EventBus.record("radar_emission_changed", {"emitting": radar_emitting})
@@ -248,7 +316,7 @@ func set_radar_emitting(is_enabled: bool) -> bool:
 		state_changed.emit()
 		if enemy_tracking_ship:
 			return _accept("敌方已截获雷达辐射；注意交战距离")
-		return _accept("主动雷达开启；A1 回波已获得，敌舰可能测向" if found else "主动雷达开启；暂无回波，敌舰可能测向")
+		return _accept("主动雷达开启；A1 回波已获得，敌舰可能测向" if contact_visible else "主动雷达开启；B2 有回波" if found else "主动雷达开启；暂无回波，敌舰可能测向")
 	if contact_visible:
 		contact_visible = false
 		EventBus.contact_lost.emit(CONTACT_ID)
@@ -257,13 +325,21 @@ func set_radar_emitting(is_enabled: bool) -> bool:
 	state_changed.emit()
 	return _accept("雷达静默；保留最后观测，敌方追踪不会立即消失" if enemy_tracking_ship else "雷达静默；保留最后观测")
 
-func identify_contact() -> bool:
+func identify_contact(id: String = CONTACT_ID) -> bool:
 	if not _action_allowed():
 		return false
 	if GameManager.mode != "bridge":
 		return _reject("识别命令需在舰桥下达")
 	if not radar_emitting:
 		return _reject("雷达静默中，无法复测确认")
+	if id == SupportContact.ID and support != null:
+		if support.scans < 2 or not support_report().current: return _reject("B2 需要两次有效扫描及新鲜观测")
+		if support.confirmed: return _reject("B2 已确认，正在护航")
+		support.confirmed = true
+		_support_event("友军驱逐舰确认，自动会合护航")
+		state_changed.emit()
+		return _accept("B2 友军护航，缺员时减速至 5 kn 等待补给")
+	if id != CONTACT_ID: return _reject("接触无效，请重新选择")
 	if not contact_visible or contact_scan_count < 2:
 		return _reject("情报不足：需要两次有效扫描")
 	if GameManager.target_identified:
@@ -597,25 +673,43 @@ func _advance_gun_projectiles(delta: float, total_seconds: float, observer_origi
 		_feedback("甲板炮命中 A1" if observed and hit else "近失弹：偏差 %.0f 米，可修正下一发" % (error.length() * 1000) if observed and result == "near_miss" else "炮弹未命中：偏差 %.0f 米" % (error.length() * 1000) if observed else "炮弹已到达，结果未观测；重新扫描")
 	_advance_enemy(maxf(0, total_seconds - cursor))
 
-func start_damage_control() -> bool:
+func start_damage_control(target: String = "hull") -> bool:
+	if target not in ["hull", "fire", "flood", "engine"]:
+		return _reject("未知损管任务")
+	if target == "engine" and not propulsion_damaged: return _reject("动力系统完好")
+	if target == "fire" and not ship_fire or target == "flood" and not ship_flooding:
+		return _reject("所选险情不存在，请选择实际损管任务")
 	if GameManager.mode != "bridge" or not GameManager.ship_afloat:
 		return _reject("损管命令仅可在未沉没母舰的舰桥下达")
 	if get_tree().paused:
 		return _reject("模拟暂停，无法投入损管队")
 	if repair_seconds_remaining > 0.0:
 		return _reject("损管作业已经进行中")
-	if ship_health >= 100.0 and damaged_gun_mounts.is_empty():
+	if target == "hull" and ship_health >= 100.0 and damaged_gun_mounts.is_empty():
 		return _reject("舰体完好，无需损管")
 	if repair_teams <= 0:
 		return _reject("本关损管队已耗尽")
 	if WorldState.ship_speed_knots > 12.0:
 		return _reject("请减速至不超过 12 kn 再投入损管队")
+	repair_target = target
 	repair_mount_id = selected_mount_id if selected_mount_id in damaged_gun_mounts else damaged_gun_mounts[0] if not damaged_gun_mounts.is_empty() else ""
+	if target != "hull": repair_mount_id = ""
 	repair_teams -= 1
 	repair_seconds_remaining = REPAIR_SECONDS
-	EventBus.record("damage_control_started", {"teams_remaining": repair_teams, "duration": REPAIR_SECONDS, "mount_id": repair_mount_id})
+	EventBus.record("damage_control_started", {"teams_remaining": repair_teams, "duration": REPAIR_SECONDS, "mount_id": repair_mount_id, "target": repair_target})
 	state_changed.emit()
-	return _accept("损管队已投入：30 秒内甲板炮停用，母舰仍可能遭受攻击")
+	return _accept("损管队投入 %s：30 秒内甲板炮停用，险情在完成前持续造成损害" % {"hull":"舰体/炮组", "fire":"灭火", "flood":"堵漏", "engine":"动力"}[repair_target])
+
+# Split at both the impact and repair boundaries, including accelerated frames.
+func _resolve_damage_until(until: float) -> void:
+	while until > _damage_clock:
+		var stop := until
+		if repair_seconds_remaining > 0:
+			stop = minf(stop, _damage_clock + repair_seconds_remaining)
+		var duration := stop - _damage_clock
+		_damage_clock = stop
+		_advance_ship_emergencies(duration)
+		_advance_damage_control(duration)
 
 func _advance_damage_control(delta: float) -> void:
 	if repair_seconds_remaining <= 0.0:
@@ -625,14 +719,43 @@ func _advance_damage_control(delta: float) -> void:
 		EventBus.record("damage_control_aborted", {"reason": "ship_sunk"})
 		return
 	repair_seconds_remaining = maxf(0.0, repair_seconds_remaining - delta)
-	if repair_seconds_remaining == 0.0:
-		ship_health = minf(100.0, ship_health + REPAIR_AMOUNT)
+	if repair_seconds_remaining < 0.000001:
+		repair_seconds_remaining = 0.0
+		if repair_target == "fire": ship_fire = false
+		elif repair_target == "flood": ship_flooding = false
+		elif repair_target == "engine":
+			propulsion_damaged = false
+			WorldState.ship_max_speed_knots = _rated_speed
+			EventBus.record("propulsion_restored", {}, _damage_clock)
+		else: ship_health = minf(100.0, ship_health + REPAIR_AMOUNT)
 		if not repair_mount_id.is_empty():
 			damaged_gun_mounts.erase(repair_mount_id)
 			EventBus.record("gun_mount_repaired", {"mount_id": repair_mount_id})
 		repair_mount_id = ""
-		EventBus.record("damage_control_completed", {"health": ship_health})
+		EventBus.record("damage_control_completed", {"health": ship_health, "target": repair_target}, _damage_clock)
 		_feedback("损管完成：舰体 %.0f%%，仍有 %d 个受损炮组" % [ship_health, damaged_gun_mounts.size()])
+
+func _start_ship_emergency(kind: String) -> void:
+	if not GameManager.ship_afloat or ship_health <= 0: return
+	if kind == "fire":
+		if ship_fire: return
+		ship_fire = true
+	elif kind == "flood":
+		if ship_flooding: return
+		ship_flooding = true
+	else: return
+	EventBus.record("ship_emergency_started", {"kind": kind, "health": ship_health}, _damage_clock)
+
+func _advance_ship_emergencies(delta: float) -> void:
+	if not GameManager.ship_afloat: return
+	var fire_seconds := minf(delta, repair_seconds_remaining) if repair_seconds_remaining > 0 and repair_target == "fire" else delta
+	var flood_seconds := minf(delta, repair_seconds_remaining) if repair_seconds_remaining > 0 and repair_target == "flood" else delta
+	var damage := (fire_seconds * FIRE_DAMAGE_PER_SECOND if ship_fire else 0.0) + (flood_seconds * FLOOD_DAMAGE_PER_SECOND if ship_flooding else 0.0)
+	if damage <= 0: return
+	ship_health = maxf(0, ship_health - damage)
+	if ship_health <= 0: ship_loss_cause = "火灾/进水导致沉没"
+	EventBus.damage_reported.emit(SHIP_ID)
+	_check_ship_sunk()
 
 func prepare_sortie() -> bool:
 	if not _action_allowed():
@@ -769,8 +892,8 @@ func navigation_solution(destination: String = "") -> Dictionary:
 	var available := true
 	match chosen:
 		"contact":
-			target = WorldState.contact_position_km
-			available = enemy_alive
+			target = contact_navigation_point()
+			available = enemy_alive and (not dual_contacts or contact_scan_count > 0)
 		"ship":
 			target = WorldState.ship_position_km
 			radius = 2.0
@@ -881,7 +1004,9 @@ func land_aircraft(site: String = "") -> bool:
 		aircraft_airborne = true
 		aircraft_destination = previous_destination
 		return _reject("回收条件不满足")
-	EventBus.record("aircraft_landed", {"site": chosen})
+	EventBus.record("aircraft_landed", {"site": chosen, "fuel": aircraft_fuel_seconds, "health": ship_health, "teams": repair_teams})
+	if dual_contacts:
+		_support_event("回收复盘 · 余油 %.0f 秒 / 舰体 %.1f%% / 损管 %d 组" % [aircraft_fuel_seconds, ship_health, repair_teams])
 	state_changed.emit()
 	return _accept("飞机已安全回收：%s" % ("母舰" if chosen == "ship" else "友方机场"))
 
@@ -916,8 +1041,9 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 			_start_flight()
 	if aircraft_airborne and flight_delta > 0.0:
 		_advance_aircraft(flight_delta)
+	_resolve_damage_until(total_seconds)
+	_advance_support(delta)
 	_enemy_attack(total_seconds)
-	_advance_damage_control(delta)
 	state_changed.emit()
 
 func _advance_enemy(delta: float) -> void:
@@ -948,6 +1074,8 @@ func _enemy_attack(total_seconds: float) -> void:
 	next_enemy_fire_seconds = total_seconds + 45.0
 	ship_health = maxf(0.0, ship_health - ENEMY_DAMAGE)
 	_incoming_hits += 1
+	if _incoming_hits == 1: _damage_propulsion()
+	if _incoming_hits % 3 == 0: _start_ship_emergency("fire")
 	if _incoming_hits % 2 == 0 and ship_health > 0:
 		for mount in _gun_mounts:
 			if mount.mount_id not in damaged_gun_mounts:
@@ -962,20 +1090,29 @@ func _enemy_attack(total_seconds: float) -> void:
 
 func apply_navigation_damage(impact: Dictionary) -> void:
 	if not GameManager.ship_afloat or GameManager.mode in ["settlement", "campaign_failed"]: return
+	_resolve_damage_until(impact.get("at_seconds", WorldClock.elapsed_seconds))
+	if not GameManager.ship_afloat: return
 	ship_health = maxf(0, ship_health - float(impact.get("damage", 0)))
+	if float(impact.get("damage", 0)) >= BREACH_DAMAGE:
+		_start_ship_emergency("flood")
+		_damage_propulsion()
 	ship_loss_cause = "触礁撞毁" if ship_health <= 0 else ""
 	EventBus.damage_reported.emit(SHIP_ID)
-	EventBus.record("ship_damaged", {"health":ship_health, "source":impact.get("kind", "grounding"), "impact":impact})
+	EventBus.record("ship_damaged", {"health":ship_health, "source":impact.get("kind", "grounding"), "impact":impact}, _damage_clock)
 	_feedback("触礁撞毁" if ship_health <= 0 else "触浅 / 碰撞：舰体 %.0f%%；低速转向深水脱浅，可投入损管。" % ship_health)
 	_check_ship_sunk()
 	state_changed.emit()
 
 func _check_ship_sunk() -> void:
 	if ship_health <= 0.0:
+		if support != null:
+			support.visible = false
+		contact_visible = false
 		_clear_fire_control("ship_sunk")
 		WorldState.cancel_ship_waypoint("ship_sunk")
 		WorldState.set_ship_command(WorldState.ship_heading_degrees, 0.0)
 		GameManager.report_ship_sunk()
+		_advance_damage_control(0.0)
 		_feedback("母舰沉没；空中指挥官可转往友方机场" if aircraft_airborne else "母舰沉没，战役结束")
 
 func _update_enemy_tracking(total_seconds: float) -> void:
