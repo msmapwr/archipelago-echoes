@@ -30,9 +30,9 @@ func _capture() -> void:
 			trainer.perform("scan")
 			trainer.perform("select")
 		await create_timer(0.7, true).timeout
-	elif capture_mode in ["harbor", "harbor-east", "game", "chart-wide", "chart-stale", "chart-silent", "ship-route", "ship-route-arrived", "ship-route-queue", "ship-route-queue-mid", "shoal-warning", "grounding", "wreck", "harbor-impact", "dual", "damage", "archive", "fire-control", "fire-archive", "lead-control", "lead-archive", "projectile", "splash", "splash-archive", "lock-control", "ammo-impact", "groups-control", "groups-archive", "enemy-withdrawal", "library", "guide-return", "sortie", "flight-nav"]:
+	elif capture_mode in ["harbor", "harbor-east", "game", "chart-wide", "chart-stale", "chart-silent", "ship-route", "ship-route-arrived", "ship-route-queue", "ship-route-queue-mid", "shoal-warning", "grounding", "wreck", "harbor-impact", "dual", "damage", "archive", "fire-control", "fire-archive", "lead-control", "lead-archive", "projectile", "splash", "splash-archive", "lock-control", "ammo-impact", "groups-control", "groups-archive", "enemy-withdrawal", "library", "guide-return", "sortie", "intercept", "dual-old", "flight-nav"]:
 		shell.get_node("StartButton").emit_signal("pressed")
-		if capture_mode == "dual": shell.get_node("GameCRTSlot/Preparation").dual_toggle.button_pressed = true
+		if capture_mode in ["dual", "dual-old"]: shell.get_node("GameCRTSlot/Preparation").dual_toggle.button_pressed = true
 		for step in range(7):
 			if shell.get_node("GameCRTSlot/Preparation").stage == "tutorial":
 				shell.get_node("GameCRTSlot/Preparation").tutorial.skip()
@@ -137,6 +137,30 @@ func _capture() -> void:
 		if capture_mode == "sortie":
 			root.get_node("MissionController").prepare_sortie()
 			root.get_node("MissionController").set_sortie_ship_standby(true)
+		if capture_mode == "dual-old":
+			var mission: Node = root.get_node("MissionController")
+			mission.support.position = root.get_node("WorldState").contact_position_km
+			mission.scan()
+			shell.get_node("GameCRTSlot").get_child(0)._on_contact_selected("contact.bravo")
+			mission.support.position = root.get_node("WorldState").map.islands[0].center
+			mission.scan()
+			mission._start_ship_emergency("fire")
+			root.get_node("WorldClock").advance(2)
+		if capture_mode == "intercept":
+			var mission: Node = root.get_node("MissionController")
+			mission.prepare_sortie()
+			mission.set_air_exercise(true)
+			mission.set_sortie_ship_standby(true)
+			mission.launch_sortie()
+			var clock: Node = root.get_node("WorldClock")
+			clock.advance(5)
+			for step in range(360):
+				clock.advance(1)
+				if mission.air_report().engaged: break
+			if not mission.air_report().engaged:
+				printerr("No interceptor")
+				quit(1)
+				return
 		if capture_mode == "flight-nav":
 			var mission: Node = root.get_node("MissionController")
 			mission.prepare_sortie()

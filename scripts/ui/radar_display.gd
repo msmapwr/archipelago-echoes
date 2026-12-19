@@ -16,6 +16,7 @@ const OWN_SHIP := Color("#83bad1")
 const ECHO_LIFETIME_SECONDS := 95.0
 const Decay = preload("res://scripts/ui/phosphor_decay.gd")
 
+var air_track: Dictionary = {}
 var support_track: Dictionary = {}
 var support_selected := false
 var contact_id: String = ""
@@ -482,6 +483,15 @@ func _draw_plane(point: Vector2, heading: float) -> void:
 	draw_polyline(outline, OWN_SHIP, 1.8, true)
 
 func _draw_navigation(center: Vector2, radius: float) -> void:
+	if air_track.get("engaged", false):
+		var offset_km: Vector2 = air_track.position - own_position_km
+		if offset_km.length() <= display_range_km:
+			var point := center + offset_km * radius / display_range_km
+			draw_arc(point, 14, 0, TAU, 32, AMBER, 2)
+			var label := point + Vector2(28, 26)
+			if label.distance_to(center) > radius - 60: label = point + Vector2(-88, 20)
+			draw_line(point + (label - point).normalized() * 14, label + Vector2(0, -5), AMBER, 1)
+			draw_string(ThemeDB.fallback_font, label, "AIR  %ds" % air_track.seconds, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, AMBER)
 	if carrier_afloat:
 		var task: TaskDefinition = DataManager.definitions.get(GameManager.current_task_id) as TaskDefinition
 		var ship: ShipDefinition = DataManager.definitions.get(task.ship_id) as ShipDefinition if task != null else null

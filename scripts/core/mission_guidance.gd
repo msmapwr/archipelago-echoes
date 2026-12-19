@@ -34,9 +34,9 @@ static func project(state: Dictionary) -> Dictionary:
 	if mode == "campaign_failed":
 		result.stage = "failed"
 		result.title = "指挥官失联"
-		var causes := {"fuel_exhausted": "燃油耗尽，飞机失事。", "ship_sunk_with_player_aboard": "母舰沉没，指挥官未能撤离。"}
+		var causes := {"intercepted": "座机遭敌机连续命中。下次提前撤离或保留僚机掩护。", "fuel_exhausted": "燃油耗尽，飞机失事。", "ship_sunk_with_player_aboard": "母舰沉没，指挥官未能撤离。"}
 		result.next = causes.get(state.get("death_reason", ""), "指挥官死亡，本次行动结束。") + " 可重新开始或返回主菜单。"
-		if not str(state.get("navigation_loss", "")).is_empty(): result.next = "母舰触礁撞毁，指挥官未能撤离。可重新开始或返回主菜单。"
+		if state.get("death_reason") == "ship_sunk_with_player_aboard" and not str(state.get("navigation_loss", "")).is_empty(): result.next = str(state.navigation_loss) + "，指挥官未能撤离。可重新开始或返回主菜单。"
 		return result
 	if mode == "settlement":
 		result.stage = "complete"
@@ -86,6 +86,9 @@ static func project(state: Dictionary) -> Dictionary:
 			result.landing_reason = "已进入友方机场 3 km 回收窗口；点击降落。"
 		else:
 			result.landing_reason = "继续导航：母舰 %.1f km / 机场 %.1f km；回收窗口分别为 2 / 3 km。" % [ship_distance, field_distance]
+		if not airport_selected and ship_distance <= 2 and state.get("ship_afloat", true) and not str(state.get("deck_block", "")).is_empty():
+			result.can_land = false
+			result.landing_reason = state.deck_block
 		result.next = result.landing_reason
 		if not identified:
 			result.next += " A1 未确认；可取消返航继续侦察。"
@@ -142,4 +145,9 @@ static func project(state: Dictionary) -> Dictionary:
 		if state.get("ship_route_status", "") == "interrupted": result.warning = "母舰航点中断并停车；检查浅水与岸线，重新下达安全航点。"
 		elif state.get("ship_route_active", false): result.next += " 母舰正执行航点（余 %d），终点停车。" % state.get("ship_route_remaining", 1)
 		elif state.get("ship_route_status", "") == "arrived": result.next += " 母舰已抵达航点并停车。"
+	var air: Dictionary = state.get("air", {})
+	if mode in ["cockpit", "returning"] and air.get("engaged", false):
+		var advice := "僚机掩护中" if air.covering else "点击僚机掩护" if air.wing else "立即脱离 A1"
+		result.warning = "敌机攻击倒计时 %d 秒 · %s" % [air.seconds, advice]
+		if state.get("fuel_seconds", INF) < 120: result.warning += " · 低油量"
 	return result

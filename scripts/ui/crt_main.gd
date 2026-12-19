@@ -51,6 +51,10 @@ var objective_hint: Label
 var archive: Control
 var _archive_paused_world: bool = false
 var guidance: Dictionary = {}
+var air_toggle := CheckBox.new()
+var wing_orders := HBoxContainer.new()
+var cover_button := Button.new()
+var scout_button := Button.new()
 var sortie_configuration: VBoxContainer
 var sortie_details: Label
 var standby_checkbox: CheckBox
@@ -87,7 +91,7 @@ func _ready() -> void:
 	WorldState.ship_command_changed.connect(_on_ship_command_changed)
 	WorldState.navigation_blocked.connect(_on_navigation_blocked)
 	EventBus.event_recorded.connect(_on_event_recorded)
-	EventBus.mode_changed.connect(func(_previous: String, _current: String) -> void: _refresh_ui())
+	EventBus.mode_changed.connect(_refresh_mode)
 	if not DataManager.errors.is_empty() or WorldState.map == null:
 		contact_status.text = "系统故障 / DATA ERROR"
 		action_status.text = "请检查 Godot 输出中的数据加载错误"
@@ -294,6 +298,17 @@ func _build_sortie_ui() -> void:
 	standby_checkbox.text = "飞机升空后母舰停车待命"
 	standby_checkbox.toggled.connect(func(enabled: bool) -> void: MissionController.set_sortie_ship_standby(enabled))
 	sortie_configuration.add_child(standby_checkbox)
+	air_toggle.toggled.connect(func(enabled: bool) -> void:
+		if not MissionController.set_air_exercise(enabled): _refresh_sortie_configuration())
+	sortie_configuration.add_child(air_toggle)
+	flight_controls.add_child(wing_orders)
+	flight_controls.move_child(wing_orders, 0)
+	cover_button.pressed.connect(func() -> void: MissionController.order_cover())
+	scout_button.pressed.connect(func() -> void: MissionController.order_wing_recon())
+	for button in [cover_button, scout_button]:
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		wing_orders.add_child(button)
+	scout_button.text = "僚机侦察 · 9 km"
 	var flight_requests := HBoxContainer.new()
 	flight_requests.add_theme_constant_override("separation", 6)
 	flight_controls.add_child(flight_requests)
@@ -326,6 +341,8 @@ func guidance_state() -> Dictionary:
 	state.navigation_warning = WorldState.navigation_risk().warning
 	state.navigation_grounded = WorldState.ship_grounded
 	state.navigation_loss = MissionController.ship_loss_cause
+	state.air = MissionController.air_report()
+	state.deck_block = MissionController.deck_block_reason()
 	state.support_selected = selected_contact_id == MissionController.SupportContact.ID
 	state.support_report = MissionController.support_report()
 	state.propulsion_damaged = MissionController.propulsion_damaged
@@ -636,6 +653,16 @@ func _on_feedback_changed(message: String) -> void:
 	_feedback_until_msec = Time.get_ticks_msec() + 10000
 	_refresh_guidance()
 
+func _refresh_mode(_previous: String, current: String) -> void:
+	var actions := details.get_node("PhaseActions")
+	var flying := current in ["cockpit", "returning"]
+	if flying and actions.get_index() > flight_controls.get_index():
+		details.move_child(actions, flight_controls.get_index())
+	elif not flying and actions.get_index() < flight_controls.get_index():
+		details.move_child(actions, sortie_configuration.get_index())
+	details.get_parent().set_deferred("scroll_vertical", 0)
+	_refresh_ui()
+
 func _refresh_ui() -> void:
 	if not is_node_ready():
 		return
@@ -705,6 +732,9 @@ func _refresh_ui() -> void:
 
 func _refresh_sortie_configuration() -> void:
 	sortie_configuration.visible = GameManager.mode == "configuration" or GameManager.mode == "switching"
+	air_toggle.disabled = GameManager.mode != "configuration" or get_tree().paused
+	air_toggle.set_pressed_no_signal(not MissionController.air_report().is_empty())
+	air_toggle.text = "空中演练 [%s] · 僚机 / 拦截 / 甲板周期" % ("开" if air_toggle.button_pressed else "关")
 	standby_checkbox.disabled = GameManager.mode != "configuration"
 	standby_checkbox.set_pressed_no_signal(MissionController.sortie_ship_standby)
 	var task: TaskDefinition = DataManager.definitions.get(GameManager.current_task_id) as TaskDefinition
@@ -841,6 +871,8 @@ func _refresh_ship() -> void:
 	_button("ShipControls/SpeedControls/SlowDown").text = "减速 %.0f kn" % WorldState.navigation_speed_step()
 	# Put recovery controls ahead of optional combat when navigation needs attention.
 	var preceding: Control = mission_status if (not risk.warning.is_empty() or route.active or ship_route_button.button_pressed) and GameManager.mode == "bridge" else contact_icon
+	if GameManager.mode in ["configuration", "switching"]:
+		preceding = details.get_node("PhaseActions")
 	var desired_index := preceding.get_index() + (0 if ship_controls.get_index() < preceding.get_index() else 1)
 	if ship_controls.get_index() != desired_index: details.move_child(ship_controls, desired_index)
 	under_keel.text = "水深 %.1f m  /  吃水 %.1f m" % [risk.depth_m, WorldState.ship_draft_m]
@@ -870,12 +902,26 @@ func _refresh_ship() -> void:
 		ship_controls.get_node("DamageControl/Status").text += " · 受损炮组 " + ", ".join(MissionController.damaged_gun_mounts)
 
 func _refresh_flight() -> void:
+	var air := MissionController.air_report()
+	wing_orders.visible = not air.is_empty()
+	flight_controls.get_node("FlightTitle").visible = air.is_empty()
+	radar.air_track = air
+	if not air.is_empty():
+		cover_button.text = "掩护中" if air.covering else "僚机掩护" if air.wing else "僚机已返航"
+		cover_button.disabled = get_tree().paused or not air.engaged or not air.wing
+		scout_button.disabled = get_tree().paused or not air.wing or air.transmitted or GameManager.mode != "cockpit"
+		scout_button.tooltip_text = "9 km 内回传 A1 位置，僚机随后返航，无法掩护"
 	var contact_distance := MissionController.aircraft_position_km.distance_to(MissionController.contact_navigation_point())
 	var ship_distance := MissionController.aircraft_position_km.distance_to(WorldState.ship_position_km)
 	var airfield_distance := MissionController.aircraft_position_km.distance_to(MissionController.airfield_position_km)
 	var destination_names := {"manual": "手动", "contact": "A1", "ship": "母舰", "airfield": "机场", "waypoint": "航点"}
 	flight_details.text = "位置 E %05.1f / S %05.1f km   航向 %03d°\n燃油 %.0f 分   对海弹 %d   导航 %s\nA1 %.1f km  母舰 %.1f km  机场 %.1f km" % [MissionController.aircraft_position_km.x, MissionController.aircraft_position_km.y, roundi(MissionController.aircraft_heading_degrees), MissionController.aircraft_fuel_seconds / 60.0, MissionController.aircraft_bombs, destination_names.get(MissionController.aircraft_destination, "未知"), contact_distance, ship_distance, airfield_distance]
-	if MissionController.dual_contacts:
+	if not air.is_empty():
+		var deck := "甲板关闭 %d 秒" % air.wait if air.wait else "甲板开放 %d 秒" % air.closes
+		flight_details.text = "%s · %.0f kn · %s\n" % ["机翼受损" if air.damaged else "机体完好", MissionController.aircraft_speed_knots, deck if GameManager.ship_afloat else "改降机场"] + flight_details.text
+	if GameManager.mode == "returning" and MissionController.aircraft_destination == "ship" and GameManager.ship_afloat and not MissionController.deck_block_reason().is_empty():
+		flight_details.text += "\n" + MissionController.deck_block_reason()
+	if MissionController.dual_contacts or not air.is_empty():
 		flight_details.text = flight_details.text.replace("\nA1 ", "\nA1 观测点 ")
 	_button("FlightControls/FlightNavControls/NavShip").disabled = not GameManager.ship_afloat
 	_button("FlightControls/FlightNavControls/NavContact").disabled = not MissionController.enemy_alive
@@ -889,13 +935,19 @@ func _refresh_flight() -> void:
 		flight_details.text += "\n母舰险情 · " + ("火灾 " if MissionController.ship_fire else "") + ("进水" if MissionController.ship_flooding else "")
 	flight_details.text += "\n母舰 %.0f%% · 损管 %s" % [MissionController.ship_health, "剩余 %.0f 秒" % ceilf(MissionController.repair_seconds_remaining) if MissionController.repair_seconds_remaining > 0.0 else "待命 %d 组" % MissionController.repair_teams]
 	if WorldState.ship_waypoint_active: flight_details.text += "\n母舰航线余 %d 点 / %.1f km / 约 %.1f 分" % [WorldState.ship_route_points.size(), WorldState.ship_route_solution().distance_km, WorldState.ship_route_solution().eta_seconds / 60.0]
-	flight_details.text += "\n右键设航点；雷达聚焦后方向键 / Enter"
+	if air.is_empty():
+		flight_details.text += "\n右键设航点；雷达聚焦后方向键 / Enter"
+	else:
+		flight_details.tooltip_text = "右键设航点，雷达聚焦后方向键 / Enter"
 
 func _refresh_debrief() -> void:
 	var outcome := "任务完成" if GameManager.mode == "settlement" else "战役失败"
 	var recovery := "母舰" if GameManager.recovery_site == "ship" else ("友方机场" if GameManager.recovery_site == "friendly_airfield" else "未回收")
 	debrief_details.text = "结果 ........ %s\n任务目标 .... %s\n指挥官 ...... %s\n母舰舰体 .... %.0f%%\n敌舰舰体 .... %.0f%%\n甲板炮余弹 .. %d\n模拟耗时 .... %s" % [outcome, "已确认" if GameManager.target_identified else "未确认", recovery, MissionController.ship_health, MissionController.enemy_health, MissionController.total_ship_ammo(), WorldClock.formatted_time()]
 
+	var air := MissionController.air_report()
+	if not air.is_empty():
+		debrief_details.text += "\n空中行动 .... %s / %s / 余油 %.1f 分" % ["已回传" if air.transmitted else "未回传", "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60]
 	if MissionController.dual_contacts:
 		debrief_details.text += "\nB2 护航 .... %s · 损管余 %d 组" % [MissionController.escort_status(), MissionController.repair_teams]
 
@@ -983,6 +1035,7 @@ func _event_line(event: Dictionary) -> String:
 		"aircraft_fuel_warning": return "飞机燃油预警 / 余 %.0f 秒" % details_data.get("seconds_remaining", 0.0)
 		"aircraft_landed": return "飞机安全回收"
 		"enemy_destroyed": return "A1 失去战斗力"
+		"air_action": return "空情 / " + str(details_data.text)
 		"player_death": return "指挥官失联"
 		"command_accepted": return "指令部命令已接收"
 		"scenario_generated": return "海域生成 · 种子 %d" % details_data.get("seed", 0)
