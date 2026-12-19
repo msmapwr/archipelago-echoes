@@ -761,12 +761,27 @@ func _advance_ship_emergencies(delta: float) -> void:
 	EventBus.damage_reported.emit(SHIP_ID)
 	_check_ship_sunk()
 
+func can_repeat_sortie() -> bool:
+	return GameManager.player_recovered and GameManager.ship_afloat and GameManager.recovery_site == "ship" and encounter is AirFormation
+
+func relaunch_reason() -> String:
+	return encounter.relaunch_reason() if can_repeat_sortie() else ""
+
+func recall_wing() -> bool:
+	if not _action_allowed(): return false
+	if not aircraft_airborne or not encounter is AirFormation or not encounter.snapshot().can_recall:
+		return _reject("当前没有可召回的僚机")
+	encounter.wing_return("W2 收到召回命令，终止当前任务")
+	_flush_wing_notices(encounter, 0.0)
+	state_changed.emit()
+	return _accept("已召回 W2，本架次无法再次派遣")
+
 func prepare_sortie() -> bool:
 	if not _action_allowed():
 		return false
 	if GameManager.mode != "bridge" or not GameManager.ship_afloat:
 		return _reject("当前无法配置出击")
-	if GameManager.player_recovered:
+	if GameManager.player_recovered and not can_repeat_sortie():
 		return _reject("已安全回收，请完成目标并提交任务报告")
 	var readiness := _sortie_readiness_error()
 	if not readiness.is_empty():
@@ -804,6 +819,7 @@ func cancel_ship_waypoint() -> bool:
 	return _accept("母舰航点已取消并停车")
 
 func set_air_exercise(enabled: bool) -> bool:
+	if GameManager.player_recovered: return _reject("再次出击沿用原编队和剩余资源")
 	if not _action_allowed() or GameManager.mode != "configuration": return false
 	encounter = null
 	if enabled: encounter = AirFormation.new() if dual_contacts else AirEncounter.new()
@@ -886,7 +902,7 @@ func cancel_sortie() -> bool:
 	if not GameManager.change_mode("bridge" if GameManager.mode == "configuration" else "configuration"):
 		switch_seconds_remaining = previous_wait
 		return false
-	if GameManager.mode == "bridge": encounter = null
+	if GameManager.mode == "bridge" and not GameManager.player_recovered: encounter = null
 	state_changed.emit()
 	return _accept("出击流程已取消")
 
@@ -898,6 +914,7 @@ func launch_sortie() -> bool:
 	var readiness := _sortie_readiness_error()
 	if not readiness.is_empty():
 		return _reject(readiness)
+	if not relaunch_reason().is_empty(): return _reject(relaunch_reason())
 	switch_seconds_remaining = 5.0
 	if not GameManager.change_mode("switching"):
 		switch_seconds_remaining = 0.0
@@ -970,6 +987,7 @@ func navigation_solution(destination: String = "") -> Dictionary:
 
 func _transmit_fix(source: String, remaining: float = 0.0) -> bool:
 	encounter.transmitted = true
+	if encounter is AirFormation: encounter.reports += 1
 	last_contact_position_km = WorldState.contact_position_km
 	last_contact_heading_degrees = enemy_heading_degrees
 	last_contact_seconds = WorldClock.elapsed_seconds - remaining
@@ -1085,6 +1103,8 @@ func land_aircraft(site: String = "") -> bool:
 		return _reject("回收条件不满足")
 	if encounter is AirFormation: encounter.finish(chosen)
 	EventBus.record("aircraft_landed", {"site": chosen, "fuel": aircraft_fuel_seconds, "health": ship_health, "teams": repair_teams})
+	if encounter is AirFormation:
+		EventBus.record("air_action", {"text":"第 %d 架次回收 · %s / 余弹 %d / W2 %s" % [sorties_launched, "已回传" if encounter.transmitted else "未回传", aircraft_bombs, encounter.snapshot().wing_status]})
 	if dual_contacts:
 		_support_event("回收复盘 · 余油 %.0f 秒 / 舰体 %.1f%% / 损管 %d 组" % [aircraft_fuel_seconds, ship_health, repair_teams])
 	state_changed.emit()
@@ -1114,6 +1134,7 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 	var flight_delta := delta
 	if GameManager.mode == "switching":
 		var waiting := minf(delta, switch_seconds_remaining)
+		if can_repeat_sortie(): encounter.elapsed += waiting
 		switch_seconds_remaining -= waiting
 		flight_delta -= waiting
 		if switch_seconds_remaining <= 0.000001:
@@ -1123,8 +1144,14 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 		_advance_aircraft(flight_delta)
 		if not GameManager.player_alive: return
 	elif GameManager.player_recovered and encounter is AirFormation:
-		encounter.elapsed += delta
-		_advance_wing(delta)
+		# The transfer already advanced the deck for the waiting portion.
+		var remaining := flight_delta
+		while remaining > 0 and encounter.wing_state not in AirFormation.TERMINAL:
+			var step := minf(remaining, 0.5)
+			remaining -= step
+			encounter.elapsed += step
+			_advance_wing(step, remaining)
+		encounter.elapsed += remaining
 	_resolve_damage_until(total_seconds)
 	_advance_support(delta)
 	_enemy_attack(total_seconds)
@@ -1225,7 +1252,8 @@ func _start_flight() -> void:
 		return
 	aircraft_position_km = WorldState.ship_position_km
 	aircraft_airborne = true
-	aircraft_destination = "contact"
+	aircraft_destination = "contact" if enemy_alive else "manual"
+	_navigation_arrived = false
 	sorties_launched += 1
 	if not GameManager.change_mode("cockpit"):
 		aircraft_airborne = false
@@ -1235,13 +1263,16 @@ func _start_flight() -> void:
 	if encounter is AirFormation: encounter.launch(aircraft_position_km)
 	if sortie_ship_standby:
 		WorldState.set_ship_command(WorldState.ship_heading_degrees, 0.0)
-	EventBus.record("aircraft_launched", {"position_km": aircraft_position_km})
+	EventBus.record("aircraft_launched", {"position_km": aircraft_position_km, "sortie":sorties_launched, "fuel":aircraft_fuel_seconds, "bombs":aircraft_bombs})
 	_feedback("隼影侦察机升空；母舰停车待命" if sortie_ship_standby else "隼影侦察机升空；母舰继续已下达的航行命令（航点抵达后停车）")
 
 func _advance_wing(step: float, remaining: float = 0.0) -> void:
 	var formation := encounter as AirFormation
 	formation.update_wing(step, aircraft_position_km, aircraft_heading_degrees, WorldState.contact_position_km,
 		enemy_alive, WorldState.ship_position_km, GameManager.ship_afloat, airfield_position_km, WorldState.ship_speed_knots)
+	_flush_wing_notices(formation, remaining)
+
+func _flush_wing_notices(formation: AirFormation, remaining: float) -> void:
 	for notice in formation.notices:
 		EventBus.record("air_action", {"text":notice}, WorldClock.elapsed_seconds - remaining)
 	formation.notices.clear()

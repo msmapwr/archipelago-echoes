@@ -64,6 +64,9 @@ func _transition(next_mode: String) -> bool:
 		DebugLog.write("warning", "mode_rejected", {"reason": "[GameManager] campaign failure requires player death"}, true)
 		push_warning("[GameManager] campaign failure requires player death")
 		return false
+	if mode == "switching" and next_mode == "cockpit":
+		player_recovered = false
+		recovery_site = ""
 	var previous_mode := mode
 	mode = next_mode
 	EventBus.mode_changed.emit(previous_mode, mode)

@@ -3,9 +3,16 @@ extends "res://scripts/core/air_encounter.gd"
 # Combined exercise. Positions are in chart km and timers in simulation seconds.
 const WING_SPEED := 0.115
 const SERVICE := 20.0
+const WING_ENDURANCE := 1800.0
+const FUEL_RESERVE := 120.0
+const TERMINAL := ["landed", "airport", "lost"]
 const STATES := {"follow":"伴飞", "scout":"前出侦察", "cover":"拦截中", "return":"返舰",
-	"hold":"待降", "divert":"改降", "landed":"已回收", "airport":"已改降"}
+	"hold":"待降", "divert":"改降", "landed":"已回收", "airport":"已改降", "lost":"失事"}
 
+var wing_fuel := WING_ENDURANCE
+var wing_damaged := false
+var reports := 0
+var reserve_called := false
 var wing_position := Vector2.ZERO
 var wing_state := "follow"
 var fighters: Array[Dictionary] = []
@@ -16,7 +23,25 @@ var notices: Array[String] = []
 var decoy_id := ""
 
 func launch(origin: Vector2) -> void:
-	wing_position = origin
+	if wing_state == "landed" and not wing_damaged and wing_fuel > FUEL_RESERVE:
+		wing_state = "follow"
+		wing_available = true
+		reserve_called = false
+	if wing_available: wing_position = origin
+	scout_alerted = false
+	transmitted = false
+
+func wing_return(reason: String) -> void:
+	decoy_id = ""
+	dispatch("return")
+	notices.append(reason)
+
+func relaunch_reason() -> String:
+	if wing_state == "divert": return "等待 W2 改降机场"
+	if wing_state not in TERMINAL: return "等待 W2 回收，母舰请减速至 %d kn" % (5 if wing_damaged else 12)
+	if deck_wait() > 0.001: return "甲板作业剩余 %d 秒" % ceili(deck_wait())
+	if DECK_CYCLE - fposmod(elapsed, DECK_CYCLE) <= 5: return "整备前不足 5 秒，请等下一窗口"
+	return ""
 
 func dispatch(role: String) -> void:
 	wing_available = false
@@ -40,11 +65,29 @@ func finish(site: String) -> void:
 	covering = false
 	engaged = false
 	fighters.clear()
-	if wing_state not in ["landed", "airport", "divert"]: wing_state = "return"
+	if wing_state not in TERMINAL and wing_state != "divert": wing_state = "return"
 
 func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, alive: bool,
 		carrier: Vector2, afloat: bool, airport: Vector2, carrier_speed: float = 0.0) -> void:
-	if wing_state in ["landed", "airport"]: return
+	if wing_state in TERMINAL: return
+	wing_fuel = maxf(0, wing_fuel - step)
+	if wing_fuel <= 0:
+		dispatch("lost")
+		leader_first = false
+		notices.append("W2 燃油耗尽，僚机失事")
+		return
+	var speed := WING_SPEED * (0.7 if wing_damaged else 1.0)
+	var landing_limit := 5.0 if wing_damaged else 12.0
+	var return_cost := wing_position.distance_to(carrier) / speed
+	if afloat and wing_state != "divert" and wing_fuel <= return_cost + FUEL_RESERVE and not reserve_called:
+		reserve_called = true
+		leader_first = false
+		wing_return("W2 进入返航油量，终止任务并优先返舰")
+	if afloat and wing_state != "divert" and reserve_called and carrier_speed > landing_limit:
+		var airport_cost := wing_position.distance_to(airport) / speed
+		if airport_cost + 30 < wing_fuel:
+			dispatch("divert")
+			notices.append("母舰过快，低油量僚机改降机场")
 	if not afloat and wing_state != "divert":
 		leader_first = false
 		dispatch("divert")
@@ -62,7 +105,7 @@ func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, a
 			for fighter in fighters:
 				if fighter.id == decoy_id: destination = fighter.position
 		"divert": destination = airport
-	wing_position = wing_position.move_toward(destination, WING_SPEED * step)
+	wing_position = wing_position.move_toward(destination, speed * step)
 	if wing_state == "scout" and wing_position.distance_to(target) <= 3.0:
 		fix_ready = true
 		wing_state = "return"
@@ -70,9 +113,9 @@ func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, a
 		wing_state = "airport"
 		notices.append("僚机已降落机场")
 	elif wing_state in ["return", "hold"] and wing_position.distance_to(carrier) <= 0.5:
-		if leader_first or carrier_speed > 12 or deck_wait() > 0.001:
+		if leader_first or carrier_speed > landing_limit or deck_wait() > 0.001:
 			if wing_state != "hold":
-				notices.append("母舰超过 12 kn，僚机待降" if carrier_speed > 12 else "僚机等待甲板")
+				notices.append("僚机待降，母舰须减速至 %.0f kn" % landing_limit if carrier_speed > landing_limit else "僚机等待甲板")
 			wing_state = "hold"
 		else:
 			wing_state = "landed"
@@ -101,7 +144,9 @@ func advance(step: float, plane: Vector2, target: Vector2, alive: bool) -> Strin
 		fighter.position = fighter.position.move_toward(aim, step * 0.24)
 		if covering and fighter.id == decoy_id and fighter.position.distance_to(wing_position) <= 0.7:
 			removed = fighter.id
-			message = "%s 被僚机引开，仍有一架敌机" % fighter.id
+			wing_damaged = true
+			notices.append("W2 掩护受损，航速下降，回收上限 5 kn")
+			message = "%s 被引开，W2 受损返舰" % fighter.id
 			dispatch("return")
 			continue
 		if fighter.due <= elapsed and fighter.position.distance_to(plane) <= 0.8:
@@ -129,6 +174,8 @@ func snapshot() -> Dictionary:
 	for fighter in fighters:
 		tracks.append({"id":fighter.id, "position":fighter.position, "seconds":maxi(0, ceili(fighter.due - elapsed))})
 	result.merge({"tracks":tracks, "wing_position":wing_position, "wing_status":STATES[wing_state],
-		"wing_airborne":wing_state not in ["landed", "airport"], "leader_first":leader_first,
-		"busy":deck_busy_until > elapsed, "can_prioritize":wing_state in ["return", "hold", "scout", "cover"]})
+		"wing_airborne":wing_state not in TERMINAL, "wing_fuel":wing_fuel,
+		"wing_damaged":wing_damaged, "reserve":reserve_called, "wing_state":wing_state, "reports":reports,
+		"can_recall":wing_state in ["follow", "scout", "cover"], "leader_first":leader_first,
+		"busy":deck_busy_until > elapsed, "can_prioritize":not reserve_called and wing_state in ["return", "hold", "scout", "cover"]})
 	return result

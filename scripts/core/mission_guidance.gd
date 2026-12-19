@@ -43,7 +43,7 @@ static func project(state: Dictionary) -> Dictionary:
 		result.title = "行动完成"
 		result.next = "接触已确认，指挥官安全回收。查看命令档案复盘，或返回主菜单。"
 		return result
-	if recovered:
+	if recovered and mode in ["bridge", "recovered"]:
 		if identified:
 			result.stage = "report"
 			result.title = "提交任务报告"
@@ -56,11 +56,17 @@ static func project(state: Dictionary) -> Dictionary:
 			result.stage = "incomplete"
 			result.title = "情报尚未完成"
 			result.next = "已降落机场，但未确认 A1；当前无法在机场补做侦察。重新开始或返回菜单。"
+		if state.get("repeat_available", false):
+			result.next += " 可再次出击，余油和损伤保留。"
 		return result
 	if mode == "configuration":
 		result.stage = "configure"
 		result.title = "准备出击"
 		result.next = "核对燃油并选择母舰保持航行或停车待命，再开始出击；可取消返回舰桥。"
+		if recovered:
+			result.title = "再次出击"
+			result.next = state.get("launch_block", "")
+			if result.next.is_empty(): result.next = "甲板就绪。余油、弹药和损伤沿用上次出击。"
 	elif mode == "switching":
 		result.stage = "transfer"
 		result.title = "指挥权移交"
@@ -146,6 +152,9 @@ static func project(state: Dictionary) -> Dictionary:
 		elif state.get("ship_route_active", false): result.next += " 母舰正执行航点（余 %d），终点停车。" % state.get("ship_route_remaining", 1)
 		elif state.get("ship_route_status", "") == "arrived": result.next += " 母舰已抵达航点并停车。"
 	var air: Dictionary = state.get("air", {})
+	if mode in ["cockpit", "returning"] and air.get("wing_airborne", false) and result.warning.is_empty():
+		if air.get("reserve", false): result.warning = "W2 低油量返航，检查回收条件。"
+		elif air.get("wing_damaged", false): result.warning = "W2 受损返舰，母舰须减速至 5 kn。"
 	if mode in ["cockpit", "returning"] and air.get("engaged", false):
 		var advice := "僚机掩护中" if air.covering else "点击僚机掩护" if air.wing else "立即脱离 A1"
 		result.warning = "敌机攻击倒计时 %d 秒 · %s" % [air.seconds, advice]
