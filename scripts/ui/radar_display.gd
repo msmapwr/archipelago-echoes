@@ -482,8 +482,27 @@ func _draw_plane(point: Vector2, heading: float) -> void:
 		outline[index] = point + outline[index].rotated(deg_to_rad(heading))
 	draw_polyline(outline, OWN_SHIP, 1.8, true)
 
+func _draw_air_track(center: Vector2, radius: float, location: Vector2, label: String, tint: Color, lane: int) -> void:
+	var offset := (location - own_position_km) * radius / display_range_km
+	if offset.length() > radius and lane != 0: return
+	var point := center + offset.limit_length(radius - 10)
+	var end := point + Vector2(36, -36) if lane > 0 else point + Vector2(-95, 45) if lane < 0 else point + Vector2(-64, -25)
+	if end.distance_to(center) > radius - 48: end = center + (end - center).limit_length(radius - 55)
+	if lane == 0:
+		draw_rect(Rect2(point - Vector2.ONE * 5, Vector2.ONE * 10), tint, false, 2)
+		if offset.length() > radius: label += " >"
+	else:
+		draw_arc(point, 9, 0, TAU, 24, tint, 2)
+	draw_line(point, end, Color(tint, 0.7), 1)
+	draw_string(ThemeDB.fallback_font, end, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, tint)
+
 func _draw_navigation(center: Vector2, radius: float) -> void:
-	if air_track.get("engaged", false):
+	if air_track.has("tracks"):
+		if air_track.wing_airborne:
+			_draw_air_track(center, radius, air_track.wing_position, "W2", Color("#9adbf5"), 0)
+		for track in air_track.tracks:
+			_draw_air_track(center, radius, track.position, "%s %ds" % [track.id, track.seconds], AMBER, 1 if track.id == "E1" else -1)
+	elif air_track.get("engaged", false):
 		var offset_km: Vector2 = air_track.position - own_position_km
 		if offset_km.length() <= display_range_km:
 			var point := center + offset_km * radius / display_range_km

@@ -149,5 +149,8 @@ static func project(state: Dictionary) -> Dictionary:
 	if mode in ["cockpit", "returning"] and air.get("engaged", false):
 		var advice := "僚机掩护中" if air.covering else "点击僚机掩护" if air.wing else "立即脱离 A1"
 		result.warning = "敌机攻击倒计时 %d 秒 · %s" % [air.seconds, advice]
+		if air.has("tracks") and not air.tracks.is_empty():
+			result.warning = "%s 攻击倒计时 %d 秒 · %s" % [air.tracks[0].id, air.seconds, advice]
+			if air.tracks.size() > 1: result.warning += " · %s 余 %d 秒" % [air.tracks[1].id, air.tracks[1].seconds]
 		if state.get("fuel_seconds", INF) < 120: result.warning += " · 低油量"
 	return result

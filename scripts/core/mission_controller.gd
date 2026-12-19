@@ -95,6 +95,7 @@ var switch_seconds_remaining: float = 0.0
 var aircraft_position_km: Vector2 = Vector2.ZERO
 var aircraft_heading_degrees: float = 42.0
 const AirEncounter = preload("res://scripts/core/air_encounter.gd")
+const AirFormation = preload("res://scripts/core/air_formation.gd")
 var encounter: AirEncounter
 var aircraft_speed_knots: float = 135.0
 var aircraft_fuel_seconds: float = 0.0
@@ -804,7 +805,8 @@ func cancel_ship_waypoint() -> bool:
 
 func set_air_exercise(enabled: bool) -> bool:
 	if not _action_allowed() or GameManager.mode != "configuration": return false
-	encounter = AirEncounter.new() if enabled else null
+	encounter = null
+	if enabled: encounter = AirFormation.new() if dual_contacts else AirEncounter.new()
 	state_changed.emit()
 	return _accept("空中演练开启，距 A1 六公里内可能遭遇拦截" if enabled else "恢复常规出击")
 
@@ -816,8 +818,15 @@ func order_cover() -> bool:
 	if not aircraft_airborne or encounter == null or not encounter.engaged:
 		return _reject("当前没有需要掩护的空中接触")
 	if not encounter.wing_available: return _reject("僚机已奉命出动")
-	encounter.wing_available = false
-	encounter.covering = true
+	if encounter is AirFormation:
+		encounter.dispatch("cover")
+		var message := "僚机出动，前往拦截 %s，接近后才能引开" % encounter.decoy_id
+		EventBus.record("air_action", {"text":message})
+		state_changed.emit()
+		return _accept(message)
+	else:
+		encounter.wing_available = false
+		encounter.covering = true
 	EventBus.record("air_action", {"text":"僚机出动，掩护下一次攻击"})
 	state_changed.emit()
 	return _accept("僚机将引开敌机，继续监视余油")
@@ -828,8 +837,23 @@ func order_wing_recon() -> bool:
 		return _reject("当前没有可用的侦察僚机")
 	if encounter.transmitted or not enemy_alive: return _reject("无需重复侦察")
 	if aircraft_position_km.distance_to(WorldState.contact_position_km) > 9.0: return _reject("接近 A1 至 9 km 内再派僚机")
+	if encounter is AirFormation:
+		encounter.dispatch("scout")
+		EventBus.record("air_action", {"text":"僚机前出，进入 3 km 后回传"})
+		state_changed.emit()
+		return _accept("僚机前出，等待目视确认")
 	encounter.wing_available = false
 	return _transmit_fix("僚机侦察后返航，无法再掩护")
+
+func toggle_deck_priority() -> bool:
+	if not _action_allowed() or not aircraft_airborne or not encounter is AirFormation: return false
+	if not GameManager.ship_afloat or not encounter.snapshot().can_prioritize:
+		return _reject("当前没有可调度的僚机")
+	encounter.leader_first = not encounter.leader_first
+	var message := "座机优先，僚机待降" if encounter.leader_first else "解除优先，允许僚机着舰"
+	EventBus.record("air_action", {"text":message})
+	state_changed.emit()
+	return _accept(message)
 
 func deck_block_reason() -> String:
 	return encounter.deck_reason(WorldState.ship_speed_knots) if encounter != null else ""
@@ -944,11 +968,11 @@ func navigation_solution(destination: String = "") -> Dictionary:
 	var eta := maxf(0.0, distance - radius) / speed if available and speed > 0.0 else INF
 	return {"destination": chosen, "position_km": target, "available": available, "distance_km": distance, "eta_seconds": eta, "fuel_margin_seconds": aircraft_fuel_seconds - eta, "reachable": available and aircraft_fuel_seconds > eta, "in_window": available and distance <= radius, "ship_speed_ok": chosen != "ship" or WorldState.ship_speed_knots <= 12.0}
 
-func _transmit_fix(source: String) -> bool:
+func _transmit_fix(source: String, remaining: float = 0.0) -> bool:
 	encounter.transmitted = true
 	last_contact_position_km = WorldState.contact_position_km
 	last_contact_heading_degrees = enemy_heading_degrees
-	last_contact_seconds = WorldClock.elapsed_seconds
+	last_contact_seconds = WorldClock.elapsed_seconds - remaining
 	last_contact_range_km = WorldState.contact_range_km()
 	last_contact_bearing_degrees = WorldState.contact_bearing_degrees()
 	contact_scan_count += 1
@@ -956,7 +980,7 @@ func _transmit_fix(source: String) -> bool:
 	if not GameManager.target_identified: GameManager.identify_target(CONTACT_ID)
 	_enemy_navigation.observe_threat(aircraft_position_km)
 	_enemy_navigation.withdrawing = true
-	EventBus.record("air_action", {"text":source + " · 回传 A1 位置", "position":last_contact_position_km})
+	EventBus.record("air_action", {"text":source + " · 回传 A1 位置", "position":last_contact_position_km}, last_contact_seconds)
 	state_changed.emit()
 	return _accept(source + " · A1 观测已回传")
 
@@ -1059,6 +1083,7 @@ func land_aircraft(site: String = "") -> bool:
 		aircraft_airborne = true
 		aircraft_destination = previous_destination
 		return _reject("回收条件不满足")
+	if encounter is AirFormation: encounter.finish(chosen)
 	EventBus.record("aircraft_landed", {"site": chosen, "fuel": aircraft_fuel_seconds, "health": ship_health, "teams": repair_teams})
 	if dual_contacts:
 		_support_event("回收复盘 · 余油 %.0f 秒 / 舰体 %.1f%% / 损管 %d 组" % [aircraft_fuel_seconds, ship_health, repair_teams])
@@ -1097,6 +1122,9 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 	if aircraft_airborne and flight_delta > 0.0:
 		_advance_aircraft(flight_delta)
 		if not GameManager.player_alive: return
+	elif GameManager.player_recovered and encounter is AirFormation:
+		encounter.elapsed += delta
+		_advance_wing(delta)
 	_resolve_damage_until(total_seconds)
 	_advance_support(delta)
 	_enemy_attack(total_seconds)
@@ -1204,10 +1232,19 @@ func _start_flight() -> void:
 		aircraft_destination = "manual"
 		sorties_launched -= 1
 		return
+	if encounter is AirFormation: encounter.launch(aircraft_position_km)
 	if sortie_ship_standby:
 		WorldState.set_ship_command(WorldState.ship_heading_degrees, 0.0)
 	EventBus.record("aircraft_launched", {"position_km": aircraft_position_km})
 	_feedback("隼影侦察机升空；母舰停车待命" if sortie_ship_standby else "隼影侦察机升空；母舰继续已下达的航行命令（航点抵达后停车）")
+
+func _advance_wing(step: float, remaining: float = 0.0) -> void:
+	var formation := encounter as AirFormation
+	formation.update_wing(step, aircraft_position_km, aircraft_heading_degrees, WorldState.contact_position_km,
+		enemy_alive, WorldState.ship_position_km, GameManager.ship_afloat, airfield_position_km, WorldState.ship_speed_knots)
+	for notice in formation.notices:
+		EventBus.record("air_action", {"text":notice}, WorldClock.elapsed_seconds - remaining)
+	formation.notices.clear()
 
 func _advance_aircraft(delta: float) -> void:
 	if encounter == null:
@@ -1222,6 +1259,11 @@ func _advance_aircraft(delta: float) -> void:
 		if not aircraft_airborne: return
 		var was_damaged := encounter.damaged
 		var message := encounter.advance(step, aircraft_position_km, WorldState.contact_position_km, enemy_alive)
+		if encounter is AirFormation and not encounter.destroyed:
+			_advance_wing(step, remaining)
+			if encounter.fix_ready:
+				encounter.fix_ready = false
+				_transmit_fix("僚机目视确认，正在返舰", remaining)
 		if message.is_empty(): continue
 		if not encounter.cleared and WorldClock.time_scale > 1.0:
 			WorldClock.set_time_scale(1.0)

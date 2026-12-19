@@ -54,6 +54,7 @@ var guidance: Dictionary = {}
 var air_toggle := CheckBox.new()
 var wing_orders := HBoxContainer.new()
 var cover_button := Button.new()
+var priority_button := Button.new()
 var scout_button := Button.new()
 var sortie_configuration: VBoxContainer
 var sortie_details: Label
@@ -305,7 +306,8 @@ func _build_sortie_ui() -> void:
 	flight_controls.move_child(wing_orders, 0)
 	cover_button.pressed.connect(func() -> void: MissionController.order_cover())
 	scout_button.pressed.connect(func() -> void: MissionController.order_wing_recon())
-	for button in [cover_button, scout_button]:
+	priority_button.pressed.connect(func() -> void: MissionController.toggle_deck_priority())
+	for button in [cover_button, scout_button, priority_button]:
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		wing_orders.add_child(button)
 	scout_button.text = "僚机侦察 · 9 km"
@@ -735,6 +737,7 @@ func _refresh_sortie_configuration() -> void:
 	air_toggle.disabled = GameManager.mode != "configuration" or get_tree().paused
 	air_toggle.set_pressed_no_signal(not MissionController.air_report().is_empty())
 	air_toggle.text = "空中演练 [%s] · 僚机 / 拦截 / 甲板周期" % ("开" if air_toggle.button_pressed else "关")
+	if MissionController.dual_contacts: air_toggle.text = "空中演练 [%s] · 双机拦截 / 编队回收" % ("开" if air_toggle.button_pressed else "关")
 	standby_checkbox.disabled = GameManager.mode != "configuration"
 	standby_checkbox.set_pressed_no_signal(MissionController.sortie_ship_standby)
 	var task: TaskDefinition = DataManager.definitions.get(GameManager.current_task_id) as TaskDefinition
@@ -910,7 +913,12 @@ func _refresh_flight() -> void:
 		cover_button.text = "掩护中" if air.covering else "僚机掩护" if air.wing else "僚机已返航"
 		cover_button.disabled = get_tree().paused or not air.engaged or not air.wing
 		scout_button.disabled = get_tree().paused or not air.wing or air.transmitted or GameManager.mode != "cockpit"
-		scout_button.tooltip_text = "9 km 内回传 A1 位置，僚机随后返航，无法掩护"
+		priority_button.visible = air.has("tracks")
+		priority_button.disabled = get_tree().paused or not GameManager.ship_afloat or not air.get("can_prioritize", false)
+		priority_button.text = "解除优先" if air.get("leader_first", false) else "座机优先"
+		priority_button.tooltip_text = "让返舰僚机等待座机回收。僚机着舰后会占用甲板 20 秒"
+		scout_button.tooltip_text = "9 km 内派出僚机，进入 3 km 后回传，随后返航" if air.has("tracks") else "9 km 内回传 A1 位置，僚机随后返航，无法掩护"
+		if air.has("tracks") and not air.wing: cover_button.text = "僚机·" + str(air.wing_status)
 	var contact_distance := MissionController.aircraft_position_km.distance_to(MissionController.contact_navigation_point())
 	var ship_distance := MissionController.aircraft_position_km.distance_to(WorldState.ship_position_km)
 	var airfield_distance := MissionController.aircraft_position_km.distance_to(MissionController.airfield_position_km)
@@ -918,6 +926,7 @@ func _refresh_flight() -> void:
 	flight_details.text = "位置 E %05.1f / S %05.1f km   航向 %03d°\n燃油 %.0f 分   对海弹 %d   导航 %s\nA1 %.1f km  母舰 %.1f km  机场 %.1f km" % [MissionController.aircraft_position_km.x, MissionController.aircraft_position_km.y, roundi(MissionController.aircraft_heading_degrees), MissionController.aircraft_fuel_seconds / 60.0, MissionController.aircraft_bombs, destination_names.get(MissionController.aircraft_destination, "未知"), contact_distance, ship_distance, airfield_distance]
 	if not air.is_empty():
 		var deck := "甲板关闭 %d 秒" % air.wait if air.wait else "甲板开放 %d 秒" % air.closes
+		if air.get("busy", false): deck = "僚机占用 · 等待 %d 秒" % air.wait
 		flight_details.text = "%s · %.0f kn · %s\n" % ["机翼受损" if air.damaged else "机体完好", MissionController.aircraft_speed_knots, deck if GameManager.ship_afloat else "改降机场"] + flight_details.text
 	if GameManager.mode == "returning" and MissionController.aircraft_destination == "ship" and GameManager.ship_afloat and not MissionController.deck_block_reason().is_empty():
 		flight_details.text += "\n" + MissionController.deck_block_reason()
@@ -948,6 +957,7 @@ func _refresh_debrief() -> void:
 	var air := MissionController.air_report()
 	if not air.is_empty():
 		debrief_details.text += "\n空中行动 .... %s / %s / 余油 %.1f 分" % ["已回传" if air.transmitted else "未回传", "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60]
+	if air.has("tracks"): debrief_details.text += "\n僚机 ........ " + str(air.wing_status)
 	if MissionController.dual_contacts:
 		debrief_details.text += "\nB2 护航 .... %s · 损管余 %d 组" % [MissionController.escort_status(), MissionController.repair_teams]
 
