@@ -66,7 +66,7 @@ static func project(state: Dictionary) -> Dictionary:
 		if recovered:
 			result.title = "再次出击"
 			result.next = state.get("launch_block", "")
-			if result.next.is_empty(): result.next = "甲板就绪。余油、弹药和损伤沿用上次出击。"
+			if result.next.is_empty(): result.next = "甲板就绪。可直接出击或消耗库存整备，离开配置后作业继续。"
 	elif mode == "switching":
 		result.stage = "transfer"
 		result.title = "指挥权移交"

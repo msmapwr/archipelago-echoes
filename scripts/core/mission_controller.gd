@@ -767,6 +767,58 @@ func can_repeat_sortie() -> bool:
 func relaunch_reason() -> String:
 	return encounter.relaunch_reason() if can_repeat_sortie() else ""
 
+func service_block(job: String) -> String:
+	if not can_repeat_sortie() or GameManager.mode != "configuration": return "请在回舰后进入再次出击"
+	var group := encounter as AirFormation
+	if not group.stock.has(job): return "未知作业"
+	if group.stock[job] <= 0: return "本航次库存耗尽"
+	if group.wing_state not in AirFormation.TERMINAL: return "等待 W2 结束飞行"
+	if not group.deck_job.is_empty() or group.deck_wait() > 0: return "等待甲板空闲"
+	var onboard := group.wing_state == "landed"
+	match job:
+		"fuel":
+			var plane := DataManager.get_definition("aircraft.kestrel") as AircraftDefinition
+			if aircraft_fuel_seconds >= plane.fuel_minutes * 60 and (not onboard or group.wing_fuel >= AirFormation.WING_ENDURANCE):
+				return "在舰飞机已满油"
+		"bomb":
+			if aircraft_bombs > 0: return "座机已有对海弹"
+		"repair":
+			if not group.damaged and not (onboard and group.wing_damaged): return "在舰飞机无需抢修"
+	return ""
+
+func request_service(job: String) -> bool:
+	if not _action_allowed(): return false
+	var reason := service_block(job)
+	if not reason.is_empty(): return _reject(reason)
+	var group := encounter as AirFormation
+	group.deck_job = job
+	group.stock[job] -= 1
+	group.deck_busy_until = group.elapsed + AirFormation.JOB_SECONDS[job]
+	var message := "甲板%s开始 · %d 秒 / 库存余 %d" % [AirFormation.JOB_NAMES[job], AirFormation.JOB_SECONDS[job], group.stock[job]]
+	EventBus.record("air_action", {"text":message})
+	state_changed.emit()
+	return _accept(message)
+
+func _finish_service(group: AirFormation) -> void:
+	if group.deck_job.is_empty() or group.elapsed < group.deck_busy_until or not GameManager.ship_afloat: return
+	var plane := DataManager.get_definition("aircraft.kestrel") as AircraftDefinition
+	var onboard := group.wing_state == "landed"
+	match group.deck_job:
+		"fuel":
+			aircraft_fuel_seconds = minf(plane.fuel_minutes * 60, aircraft_fuel_seconds + 300)
+			_fuel_warning_level = 0
+			if onboard: group.wing_fuel = minf(AirFormation.WING_ENDURANCE, group.wing_fuel + 300)
+		"bomb":
+			aircraft_bombs = 1
+		"repair":
+			group.damaged = false
+			aircraft_speed_knots = plane.cruise_speed_knots
+			if onboard: group.wing_damaged = false
+	var message := "甲板%s完成 · 座机 %.1f 分 / 余弹 %d" % [AirFormation.JOB_NAMES[group.deck_job], aircraft_fuel_seconds / 60, aircraft_bombs]
+	group.deck_job = ""
+	EventBus.record("air_action", {"text":message}, WorldClock.elapsed_seconds - (group.elapsed - group.deck_busy_until))
+	_feedback(message)
+
 func recall_wing() -> bool:
 	if not _action_allowed(): return false
 	if not aircraft_airborne or not encounter is AirFormation or not encounter.snapshot().can_recall:
@@ -1152,6 +1204,7 @@ func _on_world_time_advanced(total_seconds: float) -> void:
 			encounter.elapsed += step
 			_advance_wing(step, remaining)
 		encounter.elapsed += remaining
+		_finish_service(encounter)
 	_resolve_damage_until(total_seconds)
 	_advance_support(delta)
 	_enemy_attack(total_seconds)

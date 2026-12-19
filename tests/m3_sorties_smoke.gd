@@ -51,6 +51,62 @@ func _run() -> void:
 	clock.advance(1)
 	check(mission.begin_return("ship") and mission.land_aircraft() and mission.complete_mission(), "second recovery and settlement")
 	check("第 2 架次" in ui._archive_history(), "sortie history")
+	mission.restart_scenario(true)
+	mission.identify_contact()
+	mission.prepare_sortie()
+	mission.set_air_exercise(true)
+	mission.launch_sortie()
+	clock.advance(5)
+	mission.recall_wing()
+	mission.begin_return("ship")
+	clock.advance(55)
+	check(mission.land_aircraft("ship") and mission.prepare_sortie(), "service configuration")
+	check(not mission.request_service("fuel"), "occupied deck")
+	clock.advance(20)
+	var group = mission.encounter
+	var cruise: float = mission.aircraft_speed_knots
+	var capacity: float = root.get_node("DataManager").get_definition("aircraft.kestrel").fuel_minutes * 60
+	group.wing_fuel = 100
+	group.wing_damaged = true
+	group.damaged = true
+	mission.aircraft_speed_knots *= 0.75
+	check(not mission.request_service("bomb") and not mission.request_service("unknown"), "invalid stores")
+	mission.aircraft_bombs = 0
+	game.set_paused(true)
+	check(not mission.request_service("fuel"), "paused service")
+	game.set_paused(false)
+	ui.service_row.get_node("fuel").pressed.emit()
+	check(group.stock.fuel == 1 and not mission.request_service("repair") and not mission.launch_sortie(), "exclusive job")
+	clock.advance(29)
+	check(group.wing_fuel == 100 and mission.cancel_sortie(), "no early fuel")
+	game.set_paused(true)
+	check(not clock.advance(5) and group.wing_fuel == 100, "pause freezes service")
+	game.set_paused(false)
+	clock.advance(1)
+	check(group.wing_fuel == 400 and mission.aircraft_fuel_seconds == capacity, "bridge completion and cap")
+	check(mission.prepare_sortie() and mission.request_service("bomb"), "rearm")
+	clock.advance(20)
+	check(mission.aircraft_bombs == 1 and not mission.launch_sortie(), "closed deck after rearm")
+	clock.advance(25)
+	mission.aircraft_bombs = 0
+	check(not mission.request_service("bomb") and mission.request_service("repair"), "stock depletion")
+	clock.advance(65)
+	check(not group.damaged and not group.wing_damaged and mission.aircraft_speed_knots == cruise, "repair across large tick")
+	check("甲板抢修完成" in ui._archive_history() and mission.launch_sortie(), "service archived")
+	clock.advance(5)
+	check(group.wing_available and group.wing_fuel == 400, "repaired wing flies")
+	check(mission.aircraft_fuel_seconds == capacity, "transfer uses no fuel")
+	clock.advance(1)
+	var diverted_fuel: float = group.wing_fuel
+	group.dispatch("airport")
+	group.wing_damaged = true
+	mission.begin_return("ship")
+	check(mission.land_aircraft("ship") and mission.prepare_sortie(), "solo return")
+	clock.advance(group.deck_wait())
+	check(mission.request_service("fuel"), "last fuel pack " + mission.last_message)
+	clock.advance(30)
+	check(group.wing_fuel == diverted_fuel and group.wing_damaged and group.wing_state == "airport", "no service off ship")
+	check(group.stock.fuel == 0 and not mission.request_service("fuel"), "fuel exhausted")
 	ui.free()
 	var formation = load("res://scripts/core/air_formation.gd").new()
 	formation.launch(Vector2.ZERO)
@@ -74,6 +130,7 @@ func _run() -> void:
 	for tick in range(300):
 		clock.advance(1)
 		if mission.air_report().engaged: break
+	check(mission.encounter.stock == {"fuel":2, "bomb":1, "repair":1}, "new mission stock")
 	check(mission.order_cover(), "cover")
 	clock.advance(30)
 	check(mission.air_report().wing_damaged and not mission.air_report().covering, "wing takes damage")

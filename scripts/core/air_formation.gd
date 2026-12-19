@@ -9,6 +9,11 @@ const TERMINAL := ["landed", "airport", "lost"]
 const STATES := {"follow":"伴飞", "scout":"前出侦察", "cover":"拦截中", "return":"返舰",
 	"hold":"待降", "divert":"改降", "landed":"已回收", "airport":"已改降", "lost":"失事"}
 
+const JOB_NAMES := {"fuel":"加油", "bomb":"挂弹", "repair":"抢修"}
+const JOB_SECONDS := {"fuel":30, "bomb":20, "repair":60}
+var stock := {"fuel":2, "bomb":1, "repair":1}
+var deck_job := ""
+
 var wing_fuel := WING_ENDURANCE
 var wing_damaged := false
 var reports := 0
@@ -39,6 +44,7 @@ func wing_return(reason: String) -> void:
 func relaunch_reason() -> String:
 	if wing_state == "divert": return "等待 W2 改降机场"
 	if wing_state not in TERMINAL: return "等待 W2 回收，母舰请减速至 %d kn" % (5 if wing_damaged else 12)
+	if not deck_job.is_empty(): return "%s中 · 剩余 %d 秒" % [JOB_NAMES[deck_job], ceili(deck_busy_until - elapsed)]
 	if deck_wait() > 0.001: return "甲板作业剩余 %d 秒" % ceili(deck_wait())
 	if DECK_CYCLE - fposmod(elapsed, DECK_CYCLE) <= 5: return "整备前不足 5 秒，请等下一窗口"
 	return ""

@@ -51,6 +51,8 @@ var objective_hint: Label
 var archive: Control
 var _archive_paused_world: bool = false
 var guidance: Dictionary = {}
+const Formation = preload("res://scripts/core/air_formation.gd")
+var service_row := HBoxContainer.new()
 var air_toggle := CheckBox.new()
 var wing_orders := HBoxContainer.new()
 var cover_button := Button.new()
@@ -303,6 +305,13 @@ func _build_sortie_ui() -> void:
 	air_toggle.toggled.connect(func(enabled: bool) -> void:
 		if not MissionController.set_air_exercise(enabled): _refresh_sortie_configuration())
 	sortie_configuration.add_child(air_toggle)
+	sortie_configuration.add_child(service_row)
+	for job: String in Formation.JOB_NAMES:
+		var action := Button.new()
+		action.name = job
+		action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		action.pressed.connect(MissionController.request_service.bind(job))
+		service_row.add_child(action)
 	flight_controls.add_child(wing_orders)
 	flight_controls.move_child(wing_orders, 0)
 	cover_button.pressed.connect(func() -> void: MissionController.order_cover())
@@ -746,6 +755,15 @@ func _refresh_ui() -> void:
 
 func _refresh_sortie_configuration() -> void:
 	sortie_configuration.visible = GameManager.mode == "configuration" or GameManager.mode == "switching"
+	air_toggle.visible = not MissionController.can_repeat_sortie()
+	service_row.visible = MissionController.can_repeat_sortie()
+	if service_row.visible:
+		for action: Button in service_row.get_children():
+			var job := str(action.name)
+			var reason := MissionController.service_block(job)
+			action.text = "%s×%d %ds" % [Formation.JOB_NAMES[job], MissionController.encounter.stock[job], Formation.JOB_SECONDS[job]]
+			action.disabled = get_tree().paused or not reason.is_empty()
+			action.tooltip_text = reason if not reason.is_empty() else {"fuel":"在舰飞机各补最多 5 分钟燃油", "bomb":"座机补挂一枚对海弹", "repair":"修复在舰飞机并恢复航速"}[job]
 	air_toggle.disabled = GameManager.mode != "configuration" or get_tree().paused or GameManager.player_recovered
 	air_toggle.set_pressed_no_signal(not MissionController.air_report().is_empty())
 	air_toggle.text = "空中演练 [%s] · 僚机 / 拦截 / 甲板周期" % ("开" if air_toggle.button_pressed else "关")
@@ -764,7 +782,7 @@ func _refresh_sortie_configuration() -> void:
 		var status := MissionController.relaunch_reason()
 		if status.is_empty(): status = "就绪 · 沿用余油、弹药及损伤"
 		if GameManager.mode == "switching": status = "正在移交指挥权，取消可返回配置"
-		sortie_details.text = "第 %d 架次 · %s\n座机 %.1f 分 / 余弹 %d · W2 %s %.1f 分\n%s" % [MissionController.sorties_launched + 1, "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60, MissionController.aircraft_bombs, "停飞" if air.wing_state == "landed" and (air.wing_damaged or air.wing_fuel <= 120) else air.wing_status, air.wing_fuel / 60, status]
+		sortie_details.text = "第 %d 架次 · %s\n座机 %.1f 分 / 余弹 %d · W2 %s %.1f 分\n%s" % [MissionController.sorties_launched + 1, "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60, MissionController.aircraft_bombs, ("受损" if air.wing_damaged else "低油") + "停飞" if air.wing_state == "landed" and (air.wing_damaged or air.wing_fuel <= 120) else air.wing_status, air.wing_fuel / 60, status]
 
 func _refresh_gun_status() -> void:
 	var reason := MissionController.ship_gun_block_reason()
