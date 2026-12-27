@@ -20,6 +20,11 @@ var reports := 0
 var reserve_called := false
 var wing_position := Vector2.ZERO
 var wing_state := "follow"
+# Absolute formation time also runs through landing and deck work.
+const REGROUP := 120.0
+const DIVERTED := 480.0
+var ready_at := {"E1":0.0, "E2":0.0}
+var waves := 0
 var fighters: Array[Dictionary] = []
 var deck_busy_until := 0.0
 var leader_first := false
@@ -69,8 +74,7 @@ func finish(site: String) -> void:
 	leader_first = false
 	wing_available = false
 	covering = false
-	engaged = false
-	fighters.clear()
+	_release_patrol()
 	if wing_state not in TERMINAL and wing_state != "divert": wing_state = "return"
 
 func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, alive: bool,
@@ -128,20 +132,48 @@ func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, a
 			deck_busy_until = elapsed + SERVICE
 			notices.append("僚机着舰，甲板占用 20 秒")
 
+func _release_patrol() -> void:
+	if not engaged: return
+	for fighter in fighters:
+		ready_at[fighter.id] = elapsed + REGROUP
+	fighters.clear()
+	engaged = false
+	cleared = true
+	decoy_id = ""
+	if covering: dispatch("return")
+
+func _patrol_wait() -> int:
+	return maxi(0, ceili(minf(ready_at.E1, ready_at.E2) - elapsed))
+
+func _approach(plane: Vector2, distance: float) -> String:
+	if distance > TRIGGER_KM:
+		if wing_available and distance <= 9.0 and not scout_alerted:
+			scout_alerted = true
+			return "进入 9 km 窗口，可派僚机前出或保留掩护"
+		return ""
+	# Join only at wave start, never midway through an attack.
+	for id: String in ready_at:
+		if elapsed < ready_at[id]: continue
+		var offset := Vector2(3, -2) if id == "E1" else Vector2(-5, 3)
+		var delay := FIRST_PASS if fighters.is_empty() else 75.0
+		fighters.append({"id":id, "position":plane + offset, "due":elapsed + delay})
+	if fighters.is_empty(): return ""
+	waves += 1
+	engaged = true
+	cleared = false
+	interceptor = fighters[0].position
+	countdown = FIRST_PASS
+	var threat := "双机拦截，掩护只能引开一架" if fighters.size() == 2 else "%s 单机拦截，立即掩护或撤离" % fighters[0].id
+	return "第 %d 波 · %s" % [waves, threat]
+
 func advance(step: float, plane: Vector2, target: Vector2, alive: bool) -> String:
-	if not engaged:
-		var message := super.advance(step, plane, target, alive)
-		if not engaged: return "进入 9 km 窗口，可派僚机前出或保留掩护" if not message.is_empty() else ""
-		fighters = [{"id":"E1", "position":interceptor, "due":elapsed + FIRST_PASS},
-			{"id":"E2", "position":plane + Vector2(-5, 3), "due":elapsed + 75.0}]
-		return "双机拦截，掩护只能引开一架"
 	elapsed += step
-	if plane.distance_to(target) >= BREAK_KM:
-		fighters.clear()
-		engaged = false
-		cleared = true
-		if covering: dispatch("return")
-		return "已脱离双机拦截区"
+	var distance := plane.distance_to(target)
+	if not engaged:
+		return _approach(plane, distance) if alive else ""
+	if distance >= BREAK_KM:
+		_release_patrol()
+		return "已脱离拦截，敌机约 %d 秒后可再次出动" % _patrol_wait() if alive else "已脱离拦截"
 	var message := ""
 	var removed := ""
 	for fighter in fighters:
@@ -150,6 +182,7 @@ func advance(step: float, plane: Vector2, target: Vector2, alive: bool) -> Strin
 		fighter.position = fighter.position.move_toward(aim, step * 0.24)
 		if covering and fighter.id == decoy_id and fighter.position.distance_to(wing_position) <= 0.7:
 			removed = fighter.id
+			ready_at[removed] = elapsed + DIVERTED
 			wing_damaged = true
 			notices.append("W2 掩护受损，航速下降，回收上限 5 kn")
 			message = "%s 被引开，W2 受损返舰" % fighter.id
@@ -168,7 +201,7 @@ func advance(step: float, plane: Vector2, target: Vector2, alive: bool) -> Strin
 	if fighters.is_empty():
 		engaged = false
 		cleared = true
-		return "已解除拦截"
+		return "%s · 本波已解除" % message
 	if fighters.size() > 1 and fighters[0].due > fighters[1].due: fighters.reverse()
 	interceptor = fighters[0].position
 	countdown = maxf(0, fighters[0].due - elapsed)
@@ -179,7 +212,7 @@ func snapshot() -> Dictionary:
 	var tracks: Array[Dictionary] = []
 	for fighter in fighters:
 		tracks.append({"id":fighter.id, "position":fighter.position, "seconds":maxi(0, ceili(fighter.due - elapsed))})
-	result.merge({"tracks":tracks, "wing_position":wing_position, "wing_status":STATES[wing_state],
+	result.merge({"waves":waves, "patrol_wait":_patrol_wait(), "tracks":tracks, "wing_position":wing_position, "wing_status":STATES[wing_state],
 		"wing_airborne":wing_state not in TERMINAL, "wing_fuel":wing_fuel,
 		"wing_damaged":wing_damaged, "reserve":reserve_called, "wing_state":wing_state, "reports":reports,
 		"can_recall":wing_state in ["follow", "scout", "cover"], "leader_first":leader_first,

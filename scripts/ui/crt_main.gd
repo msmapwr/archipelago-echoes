@@ -432,6 +432,8 @@ func _archive_progress() -> String:
 		lines.append("\n" + guidance.warning)
 	var air := MissionController.air_report()
 	if air.has("tracks"):
+		if air.waves > 0:
+			lines.append("累计遭遇 %d 波拦截" % air.waves)
 		lines.append("W2 %s · %s · 余油 %.1f 分 · 编队回传 %d 次" % [air.wing_status, "受损" if air.wing_damaged else "未受损", air.wing_fuel / 60, air.reports])
 	if MissionController.aircraft_airborne:
 		lines.append("直线回收估算 %.1f 分，燃油剩余 %.1f 分；估算不包含移动回收点与后续操纵。" % [guidance.return_seconds / 60.0, MissionController.aircraft_fuel_seconds / 60.0])
@@ -782,7 +784,10 @@ func _refresh_sortie_configuration() -> void:
 		var status := MissionController.relaunch_reason()
 		if status.is_empty(): status = "就绪 · 沿用余油、弹药及损伤"
 		if GameManager.mode == "switching": status = "正在移交指挥权，取消可返回配置"
-		sortie_details.text = "第 %d 架次 · %s\n座机 %.1f 分 / 余弹 %d · W2 %s %.1f 分\n%s" % [MissionController.sorties_launched + 1, "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60, MissionController.aircraft_bombs, ("受损" if air.wing_damaged else "低油") + "停飞" if air.wing_state == "landed" and (air.wing_damaged or air.wing_fuel <= 120) else air.wing_status, air.wing_fuel / 60, status]
+		var patrol := ""
+		if air.waves > 0 and MissionController.enemy_alive:
+			patrol = " · 敌机约 %ds 后返场" % air.patrol_wait if air.patrol_wait else " · A1 有拦截风险"
+		sortie_details.text = "第 %d 架次 · %s%s\n座机 %.1f 分 / 余弹 %d · W2 %s %.1f 分\n%s" % [MissionController.sorties_launched + 1, "受损" if air.damaged else "完好", patrol, MissionController.aircraft_fuel_seconds / 60, MissionController.aircraft_bombs, ("受损" if air.wing_damaged else "低油") + "停飞" if air.wing_state == "landed" and (air.wing_damaged or air.wing_fuel <= 120) else air.wing_status, air.wing_fuel / 60, status]
 
 func _refresh_gun_status() -> void:
 	var reason := MissionController.ship_gun_block_reason()
@@ -1005,7 +1010,7 @@ func _refresh_debrief() -> void:
 	var air := MissionController.air_report()
 	if not air.is_empty():
 		debrief_details.text += "\n空中行动 .... %s / %s / 余油 %.1f 分" % ["已回传" if air.transmitted else "未回传", "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60]
-	if air.has("tracks"): debrief_details.text += "\n出击 %d 次 · 回传 %d 次 · W2 %s / %.1f 分" % [MissionController.sorties_launched, air.reports, air.wing_status, air.wing_fuel / 60]
+	if air.has("tracks"): debrief_details.text += "\n遭遇拦截 %d 波" % air.waves + "\n出击 %d 次 · 回传 %d 次 · W2 %s / %.1f 分" % [MissionController.sorties_launched, air.reports, air.wing_status, air.wing_fuel / 60]
 	if MissionController.dual_contacts:
 		debrief_details.text += "\nB2 护航 .... %s · 损管余 %d 组" % [MissionController.escort_status(), MissionController.repair_teams]
 

@@ -155,8 +155,12 @@ func _capture() -> void:
 			mission.launch_sortie()
 			clock.advance(5)
 			mission.recall_wing()
+			var chart: Node = root.get_node("WorldState")
+			mission.aircraft_position_km = chart.contact_position_km
+			clock.advance(1)
 			mission.begin_return("ship")
-			clock.advance(55)
+			mission.aircraft_position_km = chart.ship_position_km
+			clock.advance(54)
 			if not mission.land_aircraft("ship") or not mission.prepare_sortie():
 				printerr("Failed to prepare next sortie")
 				quit(1)

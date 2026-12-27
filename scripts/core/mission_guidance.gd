@@ -155,6 +155,9 @@ static func project(state: Dictionary) -> Dictionary:
 	if mode in ["cockpit", "returning"] and air.get("wing_airborne", false) and result.warning.is_empty():
 		if air.get("reserve", false): result.warning = "W2 低油量返航，检查回收条件。"
 		elif air.get("wing_damaged", false): result.warning = "W2 受损返舰，母舰须减速至 5 kn。"
+	if air.get("waves", 0) > 0 and not air.engaged and state.get("enemy_alive", true) and mode in ["cockpit", "returning"]:
+		var estimate := "约 %d 秒后可能再拦截" % air.patrol_wait if air.patrol_wait > 0 else "进入 6 km 可能再遭拦截"
+		result.next += " A1 · " + estimate
 	if mode in ["cockpit", "returning"] and air.get("engaged", false):
 		var advice := "僚机掩护中" if air.covering else "点击僚机掩护" if air.wing else "立即脱离 A1"
 		result.warning = "敌机攻击倒计时 %d 秒 · %s" % [air.seconds, advice]

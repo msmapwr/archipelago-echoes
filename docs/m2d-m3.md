@@ -38,3 +38,11 @@
 - `python tools/dev.py test --graphics --case m3_sorties --case m3_formation --case m1_ui` 覆盖界面下令、回收占用、互斥、暂停、离开配置、跨窗口挂弹、抢修后复飞和 F1 记录。追加改降用例后单独重跑 m3_sorties，确认改降飞机不享受舰上补给，耗尽的库存随新局恢复。
 - `python tools/dev.py capture relaunch` 核对 1280×720 和 1920×1080 默认 CRT、1600×900 弱 CRT。原演练开关位置改放三项整备，库存、工时和下方出击操作均可见。报告保存在本地 artifacts/deck。
 - 尚需真人验证库存消耗和等待时间是否影响起飞选择，本轮未测性能。
+
+## M3 跨架次拦截
+
+2026-12-27，Windows，Godot 4.7.2。模拟秒数为首轮调参值，规则见 [README](../README.md)。
+
+- m3_formation 使用固定位置安排首次接敌和脱离，之后沿用实际回舰、甲板等待和移交流程。验证暂停冻结、重整计时不重复、留在区域触发第二波、恢复 ×1 和 F1 记录。另测引开 E1 后 E2 单独返场、交战时降落、A1 失能阻止新一波和双机重新就绪。
+- 图形模式复验 m3_formation、m3_air、m3_sorties、m1_ui。使用 python tools/dev.py capture relaunch 核对 720p、1080p 默认 CRT 和 900p 弱 CRT。第二架次标题新增返场估计，甲板等待单独列出。证据位于本地 artifacts/patrol。
+- 未验证真人全程飞行时 120 秒和 480 秒对选择的影响，未测性能。待对照同一种子立即出击和先抢修的结果。
