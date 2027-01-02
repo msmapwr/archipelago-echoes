@@ -879,7 +879,12 @@ func set_air_exercise(enabled: bool) -> bool:
 	return _accept("空中演练开启，距 A1 六公里内可能遭遇拦截" if enabled else "恢复常规出击")
 
 func air_report() -> Dictionary:
-	return encounter.snapshot() if encounter != null else {}
+	if encounter == null: return {}
+	var report := encounter.snapshot()
+	if encounter is AirFormation:
+		report.strike = encounter.strike_plan(WorldClock.elapsed_seconds)
+		if not enemy_alive: report.strike.suppressed = 0
+	return report
 
 func order_cover() -> bool:
 	if not _action_allowed(): return false
@@ -1039,7 +1044,7 @@ func navigation_solution(destination: String = "") -> Dictionary:
 
 func _transmit_fix(source: String, remaining: float = 0.0) -> bool:
 	encounter.transmitted = true
-	if encounter is AirFormation: encounter.reports += 1
+	if encounter is AirFormation: encounter.record_fix(WorldClock.elapsed_seconds - remaining)
 	last_contact_position_km = WorldState.contact_position_km
 	last_contact_heading_degrees = enemy_heading_degrees
 	last_contact_seconds = WorldClock.elapsed_seconds - remaining
@@ -1085,6 +1090,19 @@ func aircraft_attack() -> bool:
 		return _reject("未进入 2 km 投放窗口")
 	aircraft_bombs -= 1
 	EventBus.weapon_fired.emit("aircraft.bomb")
+	if encounter is AirFormation:
+		var plan: Dictionary = encounter.strike_plan(WorldClock.elapsed_seconds)
+		var actual := minf(enemy_health, plan.damage)
+		var recalled := encounter.engaged
+		encounter.resolve_strike(WorldClock.elapsed_seconds, actual, plan.duration)
+		var outcome := "压制舰炮 %d 秒" % plan.duration if actual < enemy_health else "A1 已失能"
+		var text := "%s命中 · 造成 %d 伤害 · %s" % ["校射" if plan.precise else "普通", actual, outcome]
+		if recalled: text += " · 敌机脱离"
+		EventBus.record("aircraft_attack", {"id":CONTACT_ID, "text":text, "sortie":sorties_launched,
+			"precise":plan.precise, "damage":actual, "suppression":plan.duration if actual < enemy_health else 0})
+		_damage_enemy(actual, "aircraft_bomb")
+		state_changed.emit()
+		return _accept(text)
 	EventBus.record("aircraft_attack", {"id": CONTACT_ID})
 	_damage_enemy(100.0, "aircraft_bomb")
 	state_changed.emit()
@@ -1231,6 +1249,7 @@ func _advance_enemy(delta: float) -> void:
 
 func _enemy_attack(total_seconds: float) -> void:
 	_update_enemy_tracking(total_seconds)
+	if encounter is AirFormation and total_seconds < encounter.suppression_until: return
 	if not enemy_alive or not GameManager.ship_afloat or not enemy_tracking_ship or total_seconds < next_enemy_fire_seconds:
 		return
 	if WorldState.contact_range_km() > ENEMY_GUN_RANGE_KM or not WorldState.map.can_navigate_segment(WorldState.ship_position_km, WorldState.contact_position_km):

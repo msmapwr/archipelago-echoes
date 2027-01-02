@@ -30,9 +30,9 @@ func _capture() -> void:
 			trainer.perform("scan")
 			trainer.perform("select")
 		await create_timer(0.7, true).timeout
-	elif capture_mode in ["harbor", "harbor-east", "game", "chart-wide", "chart-stale", "chart-silent", "ship-route", "ship-route-arrived", "ship-route-queue", "ship-route-queue-mid", "shoal-warning", "grounding", "wreck", "harbor-impact", "dual", "damage", "archive", "fire-control", "fire-archive", "lead-control", "lead-archive", "projectile", "splash", "splash-archive", "lock-control", "ammo-impact", "groups-control", "groups-archive", "enemy-withdrawal", "library", "guide-return", "sortie", "intercept", "formation", "relaunch", "dual-old", "flight-nav"]:
+	elif capture_mode in ["harbor", "harbor-east", "game", "chart-wide", "chart-stale", "chart-silent", "ship-route", "ship-route-arrived", "ship-route-queue", "ship-route-queue-mid", "shoal-warning", "grounding", "wreck", "harbor-impact", "dual", "damage", "archive", "fire-control", "fire-archive", "lead-control", "lead-archive", "projectile", "splash", "splash-archive", "lock-control", "ammo-impact", "groups-control", "groups-archive", "enemy-withdrawal", "library", "guide-return", "sortie", "intercept", "formation", "strike", "relaunch", "dual-old", "flight-nav"]:
 		shell.get_node("StartButton").emit_signal("pressed")
-		if capture_mode in ["dual", "dual-old", "formation", "relaunch"]: shell.get_node("GameCRTSlot/Preparation").dual_toggle.button_pressed = true
+		if capture_mode in ["dual", "dual-old", "formation", "strike", "relaunch"]: shell.get_node("GameCRTSlot/Preparation").dual_toggle.button_pressed = true
 		for step in range(7):
 			if shell.get_node("GameCRTSlot/Preparation").stage == "tutorial":
 				shell.get_node("GameCRTSlot/Preparation").tutorial.skip()
@@ -165,7 +165,7 @@ func _capture() -> void:
 				printerr("Failed to prepare next sortie")
 				quit(1)
 				return
-		if capture_mode in ["intercept", "formation"]:
+		if capture_mode in ["intercept", "formation", "strike"]:
 			var mission: Node = root.get_node("MissionController")
 			mission.prepare_sortie()
 			mission.set_air_exercise(true)
@@ -180,6 +180,17 @@ func _capture() -> void:
 				printerr("No interceptor")
 				quit(1)
 				return
+			if capture_mode == "strike":
+				mission.order_cover()
+				for step in range(80):
+					clock.advance(1)
+					if mission.aircraft_position_km.distance_to(root.get_node("WorldState").contact_position_km) <= 3:
+						mission.perform_recon()
+						break
+				if not mission.air_report().strike.precise:
+					printerr("No strike fix")
+					quit(1)
+					return
 		if capture_mode == "flight-nav":
 			var mission: Node = root.get_node("MissionController")
 			mission.prepare_sortie()

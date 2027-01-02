@@ -16,6 +16,11 @@ var deck_job := ""
 
 var wing_fuel := WING_ENDURANCE
 var wing_damaged := false
+const FIX_LIFETIME := 90.0
+var fix_until := 0.0
+var suppression_until := 0.0
+var strikes := 0
+var strike_damage := 0.0
 var reports := 0
 var reserve_called := false
 var wing_position := Vector2.ZERO
@@ -40,6 +45,7 @@ func launch(origin: Vector2) -> void:
 	if wing_available: wing_position = origin
 	scout_alerted = false
 	transmitted = false
+	fix_until = 0.0
 
 func wing_return(reason: String) -> void:
 	decoy_id = ""
@@ -131,6 +137,22 @@ func update_wing(step: float, plane: Vector2, heading: float, target: Vector2, a
 			wing_state = "landed"
 			deck_busy_until = elapsed + SERVICE
 			notices.append("僚机着舰，甲板占用 20 秒")
+
+func record_fix(at: float) -> void:
+	reports += 1
+	fix_until = at + FIX_LIFETIME
+
+func strike_plan(now: float) -> Dictionary:
+	var precise := now < fix_until
+	return {"precise":precise, "fix_seconds":maxi(0, ceili(fix_until - now)),
+		"damage":60 if precise else 40, "duration":120 if precise else 45,
+		"suppressed":maxi(0, ceili(suppression_until - now)), "strikes":strikes, "damage_done":strike_damage}
+
+func resolve_strike(now: float, damage: float, duration: int) -> void:
+	strikes += 1
+	strike_damage += damage
+	suppression_until = maxf(suppression_until, now + duration)
+	_release_patrol()
 
 func _release_patrol() -> void:
 	if not engaged: return

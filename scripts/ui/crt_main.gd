@@ -357,6 +357,7 @@ func guidance_state() -> Dictionary:
 	state.navigation_grounded = WorldState.ship_grounded
 	state.navigation_loss = MissionController.ship_loss_cause
 	state.air = MissionController.air_report()
+	state.bombs = MissionController.aircraft_bombs
 	state.repeat_available = MissionController.can_repeat_sortie()
 	state.launch_block = MissionController.relaunch_reason()
 	state.deck_block = MissionController.deck_block_reason()
@@ -434,6 +435,7 @@ func _archive_progress() -> String:
 	if air.has("tracks"):
 		if air.waves > 0:
 			lines.append("累计遭遇 %d 波拦截" % air.waves)
+		lines.append("对海命中 %d 次 · 航空伤害 %d" % [air.strike.strikes, air.strike.damage_done])
 		lines.append("W2 %s · %s · 余油 %.1f 分 · 编队回传 %d 次" % [air.wing_status, "受损" if air.wing_damaged else "未受损", air.wing_fuel / 60, air.reports])
 	if MissionController.aircraft_airborne:
 		lines.append("直线回收估算 %.1f 分，燃油剩余 %.1f 分；估算不包含移动回收点与后续操纵。" % [guidance.return_seconds / 60.0, MissionController.aircraft_fuel_seconds / 60.0])
@@ -948,6 +950,15 @@ func _refresh_ship() -> void:
 
 func _refresh_flight() -> void:
 	var air := MissionController.air_report()
+	var attack := _button("FlightControls/FlightActions/Attack")
+	attack.text = "对海攻击"
+	attack.tooltip_text = ""
+	if air.has("strike"):
+		var strike: Dictionary = air.strike
+		attack.text = "投弹 2 km · %d 伤害" % strike.damage
+		if MissionController.aircraft_bombs == 0: attack.text = "对海弹已用尽"
+		if not MissionController.enemy_alive: attack.text = "A1 已失能"
+		attack.tooltip_text = "本架次空中回传后 90 秒内增强。命中迫使敌机脱离，压制 A1 舰炮 %d 秒。" % strike.duration
 	wing_orders.visible = not air.is_empty()
 	flight_controls.get_node("FlightTitle").visible = air.is_empty()
 	radar.air_track = air
@@ -980,7 +991,10 @@ func _refresh_flight() -> void:
 		flight_details.text = "%s · %.0f kn · %s\n" % ["机翼受损" if air.damaged else "机体完好", MissionController.aircraft_speed_knots, deck if GameManager.ship_afloat else "改降机场"] + flight_details.text
 	if air.has("tracks"):
 		var wing: String = air.wing_status + (" · 受损" if air.wing_damaged else "") + (" · 低油" if air.reserve and air.wing_airborne else "")
-		flight_details.text = "W2 %s · 余油 %.1f 分\n" % [wing, air.wing_fuel / 60] + flight_details.text
+		var effect := ""
+		if air.strike.suppressed > 0: effect = " · 压制 %ds" % air.strike.suppressed
+		elif air.strike.precise and MissionController.aircraft_bombs > 0: effect = " · 校射 %ds" % air.strike.fix_seconds
+		flight_details.text = "W2 %s · 余油 %.1f 分%s\n" % [wing, air.wing_fuel / 60, effect] + flight_details.text
 	if GameManager.mode == "returning" and MissionController.aircraft_destination == "ship" and GameManager.ship_afloat and not MissionController.deck_block_reason().is_empty():
 		flight_details.text += "\n" + MissionController.deck_block_reason()
 	if MissionController.dual_contacts or not air.is_empty():
@@ -1010,7 +1024,7 @@ func _refresh_debrief() -> void:
 	var air := MissionController.air_report()
 	if not air.is_empty():
 		debrief_details.text += "\n空中行动 .... %s / %s / 余油 %.1f 分" % ["已回传" if air.transmitted else "未回传", "受损" if air.damaged else "完好", MissionController.aircraft_fuel_seconds / 60]
-	if air.has("tracks"): debrief_details.text += "\n遭遇拦截 %d 波" % air.waves + "\n出击 %d 次 · 回传 %d 次 · W2 %s / %.1f 分" % [MissionController.sorties_launched, air.reports, air.wing_status, air.wing_fuel / 60]
+	if air.has("tracks"): debrief_details.text += "\n拦截 %d 波 · 投弹 %d 次 · 伤害 %d" % [air.waves, air.strike.strikes, air.strike.damage_done] + "\n出击 %d 次 · 回传 %d 次 · W2 %s / %.1f 分" % [MissionController.sorties_launched, air.reports, air.wing_status, air.wing_fuel / 60]
 	if MissionController.dual_contacts:
 		debrief_details.text += "\nB2 护航 .... %s · 损管余 %d 组" % [MissionController.escort_status(), MissionController.repair_teams]
 
@@ -1076,7 +1090,7 @@ func _event_line(event: Dictionary) -> String:
 		"navigation_warning_changed": return "航行预警 / " + details_data.get("warning", "") if not str(details_data.get("warning", "")).is_empty() else "航行预警已解除"
 		"harbor_navigation_impact": return "港内触浅 / 碰撞 · 舰体 %.0f%% · P+%.0f 秒" % [details_data.get("hull", 0), details_data.get("harbor_seconds", 0)]
 		"weapon_fired": return "飞机对海投弹" if details_data.get("weapon_id", "") == "aircraft.bomb" else "甲板炮射击 A1 / %s · %s · %s · 余弹 %d" % [details_data.get("mount_id", "fore"), details_data.get("order_id", ""), "运动提前量" if details_data.get("aim_mode", "observed") == "lead" else "最后观测", details_data.get("ammo_remaining", 0)]
-		"aircraft_attack": return "飞机对海攻击 A1"
+		"aircraft_attack": return details_data.get("text", "飞机对海攻击 A1")
 		"enemy_damaged": return "战斗结果尚未观测" if details_data.get("source", "") == "deck_gun_unobserved" else "A1 受损 %.0f%%" % (100.0 - details_data.get("health", 100.0))
 		"ship_damaged": return "母舰受损 · 舰体 %.0f%%" % details_data.get("health", 0.0)
 		"support_contact": return "B2 / " + str(details_data.message)

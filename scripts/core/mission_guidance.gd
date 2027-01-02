@@ -152,6 +152,13 @@ static func project(state: Dictionary) -> Dictionary:
 		elif state.get("ship_route_active", false): result.next += " 母舰正执行航点（余 %d），终点停车。" % state.get("ship_route_remaining", 1)
 		elif state.get("ship_route_status", "") == "arrived": result.next += " 母舰已抵达航点并停车。"
 	var air: Dictionary = state.get("air", {})
+	if air.has("strike") and state.get("enemy_alive", true):
+		if air.strike.suppressed > 0 and mode in ["cockpit", "returning", "bridge", "configuration"]:
+			result.next += " A1 舰炮受压制，剩 %d 秒。" % air.strike.suppressed
+		elif mode == "cockpit" and identified and state.get("bombs", 0) > 0:
+			result.title = "已确认 A1 · 可返航或对海攻击"
+			result.next = "可直接返航。2 km 内投弹可压制舰炮并迫使敌机脱离。"
+			if not air.transmitted: result.next += " 3 km 内先侦察可增强打击。"
 	if mode in ["cockpit", "returning"] and air.get("wing_airborne", false) and result.warning.is_empty():
 		if air.get("reserve", false): result.warning = "W2 低油量返航，检查回收条件。"
 		elif air.get("wing_damaged", false): result.warning = "W2 受损返舰，母舰须减速至 5 kn。"
